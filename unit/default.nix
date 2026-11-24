@@ -175,7 +175,7 @@ rec {
       { pkgs, lib, ... }:
       {
         imports = with home; [
-          vscode
+          # vscode
           chromium
           bambu-studio
           jlcone
