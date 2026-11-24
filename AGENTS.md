@@ -36,4 +36,4 @@ There is no dedicated unit-test framework. At minimum, run `nix fmt`, `nix flake
 
 ## Commits & Pull Requests
 
-History favors short subjects such as `Update` and `refactor`; prefer a concise imperative subject naming the area, for example `Update Infisical activation`. Keep commits focused. Pull requests should identify affected hosts or modules, summarize behavior, list validation commands, and highlight deployment, hardware, or secret-handling implications.
+Prefer a concise imperative subject naming the area, for example `Update Infisical activation`. Keep commits focused. Pull requests should identify affected hosts or modules, summarize behavior, list validation commands, and highlight deployment, hardware, or secret-handling implications.
