@@ -67,6 +67,17 @@ let
     '';
     inherit (pkgs.computer-use-linux) meta;
   };
+  firefoxMcp = pkgs.writeShellApplication {
+    name = "omp-firefox-mcp";
+    runtimeInputs = [
+      pkgs.nodejs
+      pkgs.geckodriver
+    ];
+    text = ''
+      export SE_MANAGER_PATH=${lib.getExe pkgs.selenium-manager}
+      exec npx --yes @mozilla/firefox-mcp@0.11.0 "$@"
+    '';
+  };
   plugins = [
     # 0.46.0 still needs the missing resizeImage export for direct image fetching.
     {
@@ -230,13 +241,26 @@ in
   home.file.".omp/agent/lsp.json".source = lspFile;
   home.file.".omp/agent/mcp.json" = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     text = builtins.toJSON {
-      mcpServers.computer-use-linux = {
-        command = lib.getExe computerUseLinux;
-        args = [ "mcp" ];
-        env = {
-          COMPUTER_USE_LINUX_AGENT_NAME = "OMP";
-          COMPUTER_USE_LINUX_ENABLE_SHELL = "0";
-          COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP = "0";
+      mcpServers = {
+        computer-use-linux = {
+          command = lib.getExe computerUseLinux;
+          args = [ "mcp" ];
+          env = {
+            COMPUTER_USE_LINUX_AGENT_NAME = "OMP";
+            COMPUTER_USE_LINUX_ENABLE_SHELL = "0";
+            COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP = "0";
+          };
+        };
+        firefox = {
+          command = lib.getExe firefoxMcp;
+          args = [
+            "--firefox-path"
+            (lib.getExe pkgs.firefox)
+            "--headless"
+            "--viewport"
+            "1280x720"
+          ];
+          timeout = 60000;
         };
       };
     };
