@@ -12,38 +12,6 @@ let
     classifier = "openai-codex/gpt-6-luna";
   };
 
-  # Pin the official binaries until the package inputs provide this release.
-  ompVersion = "18.22.1";
-  ompPlatform =
-    {
-      aarch64-darwin = {
-        name = "darwin-arm64";
-        hash = "sha256-a/eEoa4dOBURYBk3KvJ765GS4ZYuk5vjVkP2cS0lfFs=";
-      };
-      x86_64-darwin = {
-        name = "darwin-x64";
-        hash = "sha256-svBCaKA2cYv/R1qV+8r7Ng87SLr9zECzNRqq6zbvYqI=";
-      };
-      aarch64-linux = {
-        name = "linux-arm64";
-        hash = "sha256-xl3VlLoz79UydPo7dmvTH2fAcHF/rBL55gTStbVGm/k=";
-      };
-      x86_64-linux = {
-        name = "linux-x64";
-        hash = "sha256-ui04C8VKbxdaMUtJ0vRegtReRpJ0Nilpr7rfLWVCP9Y=";
-      };
-    }
-    .${pkgs.stdenv.hostPlatform.system};
-  ompPackage = pkgs.oh-my-pi.overrideAttrs {
-    version = ompVersion;
-    # Stripping removes the embedded Bun application.
-    dontStrip = true;
-    src = pkgs.fetchurl {
-      url = "https://github.com/can1357/oh-my-pi/releases/download/v${ompVersion}/omp-${ompPlatform.name}";
-      inherit (ompPlatform) hash;
-    };
-  };
-
   linuxAudioLibraryPath = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
     lib.makeLibraryPath [
       pkgs.alsa-lib
@@ -209,7 +177,7 @@ let
       ''}
       case "''${1-}" in
         plugin | completions | --help | -h | --version | -V)
-          exec ${ompPackage}/bin/omp "$@"
+          exec ${pkgs.oh-my-pi}/bin/omp "$@"
           ;;
       esac
 
@@ -219,13 +187,13 @@ let
         exit 1
       fi
 
-      if ! ${ompPackage}/bin/omp plugin doctor --json >/dev/null; then
+      if ! ${pkgs.oh-my-pi}/bin/omp plugin doctor --json >/dev/null; then
         echo "omp: refusing to start because an OMP plugin failed validation" >&2
         echo "omp: run 'omp plugin doctor' for details" >&2
         exit 1
       fi
 
-      exec ${ompPackage}/bin/omp "$@"
+      exec ${pkgs.oh-my-pi}/bin/omp "$@"
     '';
   };
 in
