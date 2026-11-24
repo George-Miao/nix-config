@@ -12,6 +12,10 @@ Runtime secrets come from Infisical. Nested data is stored as root-level dotted 
 
 Put platform-wide defaults in `system/{shared,darwin,nixos-desktop,nixos-server}/` and host-specific hardware, networking, or services in `machine/<Host>/`. Shared shell helpers belong in `lib/`, executable maintenance tools in `scripts/`, and public static files in `static/`.
 
+## Documentation
+
+Do not add change records or task summaries to `README.md`.
+
 ## Build, Test, and Development Commands
 
 - `nix develop`: enter the shell containing the pinned Infisical CLI and `jq`.
