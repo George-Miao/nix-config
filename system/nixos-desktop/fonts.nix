@@ -10,14 +10,15 @@
         monospace = [
           "Cascadia Code"
           "Caskaydia Cove"
+          "Source Han Sans"
         ];
         sansSerif = [
           "Noto Sans"
-          "Source Han Sans SC"
+          "Source Han Sans"
         ];
         serif = [
           "Noto Serif"
-          "Source Han Serif SC"
+          "Source Han Serif"
         ];
       };
     };

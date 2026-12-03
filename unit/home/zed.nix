@@ -33,6 +33,7 @@
       mutableUserSettings = true;
       userSettings = {
         text_rendering_mode = "grayscale";
+        buffer_font_fallbacks = [ "Source Han Sans" ];
         format_on_save = "on";
         context_servers = {
           mcp-server-github = {
