@@ -92,6 +92,11 @@
       osu-lazer-bin
     ];
 
+    services.swayidle = {
+      enable = true;
+      events.before-sleep = "${lib.getExe pkgs.swaylock-effects} --daemonize --screenshots --effect-blur 10x10";
+    };
+
     services.wluma = {
       enable = true;
       settings = {
