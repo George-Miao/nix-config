@@ -127,6 +127,7 @@ rec {
         };
 
         home.packages = with pkgs; [
+          antigravity-cli
           colima
           bitwarden-cli
           nmap
