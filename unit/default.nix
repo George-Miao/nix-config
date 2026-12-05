@@ -143,7 +143,6 @@ rec {
           nix-search-cli
           arp-scan
           deploy-rs
-          flyctl
           libiconv
           cargo-release
           dua
@@ -152,7 +151,6 @@ rec {
           jless
           rclone
           nil
-          alejandra
           htop
           gcc
           pkg-config
