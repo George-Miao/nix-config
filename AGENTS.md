@@ -36,4 +36,6 @@ There is no dedicated unit-test framework. At minimum, run `nix fmt`, `nix flake
 
 ## Commits & Pull Requests
 
-Prefer a concise imperative subject naming the area, for example `Update Infisical activation`. Keep commits focused. Pull requests should identify affected hosts or modules, summarize behavior, list validation commands, and highlight deployment, hardware, or secret-handling implications.
+Use a concise, imperative commit subject. For changes to a machine, skill, unit, or system, put the broad scope first and the specific scope second. Use `machine`, `skill`, `unit`, or `system` as the broad scope. For example, write `feat(unit,nautilus): configure file sorting`.
+
+Keep commits focused. Pull requests should identify affected hosts or modules, summarize behavior, list validation commands, and highlight deployment, hardware, or secret-handling implications.
