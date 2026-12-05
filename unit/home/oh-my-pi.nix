@@ -6,8 +6,8 @@
 }:
 let
   models = {
-    default = "openai-codex/gpt-6.1-sol";
-    advisor = "openai-codex/gpt-6.1-sol";
+    default = "openai-codex/gpt-6.2-sol";
+    advisor = "openai-codex/gpt-6.2-sol";
     summarizer = "openai-codex/gpt-6-luna";
     classifier = "openai-codex/gpt-6-luna";
   };
