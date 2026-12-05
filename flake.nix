@@ -306,10 +306,7 @@
             Forrit = mkLinuxDeploy "Forrit" "forrit.syr.vec.sh";
             Colden = mkLinuxDeploy "Colden" "colden.syr.vec.sh";
             LUX = mkLinuxDeploy "LUX" "lux.vec.sh";
-            EWR = mkLinuxDeploy "EWR" "ewr.vec.sh";
             HEL = mkLinuxDeploy "HEL" "hel.vec.sh";
-            LAX = mkLinuxDeploy "LAX" "lax.vec.sh";
-            HND = mkLinuxDeploy "HND" "hnd.vec.sh";
             YUL = mkLinuxDeploy "YUL" "yul.vec.sh";
           };
         };
