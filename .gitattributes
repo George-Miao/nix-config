@@ -1,2 +1,4 @@
 secrets/** filter=git-crypt diff=git-crypt
 assets/Rotatrix-linux-x86_64.AppImage filter=lfs diff=lfs merge=lfs -text
+# Unified diffs keep a leading space on unchanged lines, including blank lines and tabs.
+patch/**/omp-tui.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
