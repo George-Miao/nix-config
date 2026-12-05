@@ -1,5 +1,4 @@
 {
-  unit,
   modulesPath,
   ...
 }:
@@ -15,13 +14,6 @@
 
   boot.tmp.cleanOnBoot = true;
   zramSwap.enable = true;
-
-  home-manager.users.pop = {
-    imports = with unit.home; [
-      claude-code
-      copilot-cli
-    ];
-  };
 
   nixpkgs.hostPlatform = "x86_64-linux";
 
