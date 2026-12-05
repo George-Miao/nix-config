@@ -46,6 +46,7 @@ in
     docker
     pipewire
     keyring
+    gnome-apps
     ydotool
     kdeconnect
   ];
@@ -57,16 +58,10 @@ in
         name = "rb";
         rebuildCommand = "nixos-rebuild switch";
       })
-      gnome-calendar
-      gnome-control-center
-      gnome-online-accounts-gtk
       vncdo
       pkgs.wayvnc
     ];
   };
-
-  services.gnome.gnome-online-accounts.enable = true;
-  services.gnome.evolution-data-server.enable = true;
 
   home-manager.users.pop = {
     imports = with unit; [
