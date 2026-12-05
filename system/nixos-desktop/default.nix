@@ -68,12 +68,12 @@ in
       preset.local
       preset.gui
       home.dropbox
+      home.nautilus
       home.plex
     ];
 
     home = {
       packages = with pkgs; [
-        nautilus
         pciutils
         glibc
         usbutils
