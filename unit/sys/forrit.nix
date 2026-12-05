@@ -1,22 +1,17 @@
-settings:
-{
-  lib,
-  pkgs,
-  inputs,
-  system,
-  ...
-}:
+{ configFile, port }:
+{ pkgs, inputs, ... }:
 let
-  cfg = builtins.toFile "forrit.json" (builtins.toJSON settings);
-  port = with lib.strings; toInt (builtins.elemAt (splitString ":" settings.http.bind) 1);
-  forrit-server = inputs.forrit.outputs.forrit-server."x86_64-linux";
+  forrit-server = inputs.forrit.forrit-server.${pkgs.stdenv.hostPlatform.system};
 in
 {
   systemd.services.forrit-server = {
     description = "Bangumi tracker and downloader";
     requires = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
-    script = "${forrit-server}/bin/forrit-server ${cfg}";
+    serviceConfig = {
+      LoadCredential = "config.json:${configFile}";
+      ExecStart = "${forrit-server}/bin/forrit-server %d/config.json";
+    };
   };
 
   networking.firewall.allowedTCPPorts = [ port ];

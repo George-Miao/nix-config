@@ -43,15 +43,7 @@
       inputs.utils.follows = "flake-utils";
     };
 
-    forrit = {
-      url = "github:George-Miao/forrit";
-      inputs = {
-        crane.follows = "crane";
-        nixpkgs.follows = "nixpkgs";
-        flake-utils.follows = "flake-utils";
-        rust-overlay.follows = "rust-overlay";
-      };
-    };
+    forrit.url = "github:George-Miao/forrit";
 
     nixos-generators = {
       url = "github:nix-community/nixos-generators";
@@ -200,9 +192,8 @@
           nixpkgs.lib.nixosSystem {
             system = "x86_64-linux";
             specialArgs = specialArgs;
-            modules = modules ++ [
-              home-mnanager.nixosModules.home-manager
-              ({ imports = [ (service unit) ]; })
+            modules = [
+              service
 
               machine/ProxmoxLXC
             ];
@@ -296,7 +287,12 @@
             HEL = mkLinuxServer machine/HEL;
             YUL = mkLinuxServer machine/YUL;
             KIX = mkLinuxServer machine/KIX;
-            Forrit = mkLinuxService (unit: (unit.sys.forrit secrets.syr.forrit));
+            Forrit = mkLinuxService (
+              unit.sys.forrit {
+                configFile = "/etc/forrit/config.json";
+                port = 8080;
+              }
+            );
           };
 
           darwinConfigurations = {
