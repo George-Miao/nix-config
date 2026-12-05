@@ -1,0 +1,753 @@
+diff --git a/src/commands.ts b/src/commands.ts
+index 7f1945c..5602598 100644
+--- a/src/commands.ts
++++ b/src/commands.ts
+@@ -21,38 +21,94 @@ import {
+   PURGE_MIN_ARG_PRESETS,
+   DEFAULT_CONFIG,
+ } from "./types.js";
+-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
++import { jsx, signal, type KeyEvent } from "@oh-my-pi/pi-tui";
++import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+ import { saveConfig } from "./config.js";
+ import { formatTokens, formatCost, formatCharProgress, formatCompactCount } from "./stats.js";
+-import { Container, Text, SettingsList, type SettingItem } from "@earendil-works/pi-tui";
+-import { DynamicBorder, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
+ import { buildPruneTree, TreeBrowser } from "./tree-browser.js";
+ import { normalizeSummaryToolCallRefs } from "./summary-refs.js";
+ import type { ToolCallIndexer } from "./indexer.js";
+ 
+-/**
+- * Wraps a SettingsList with a border + title, delegating all input handling
+- * to the inner list. Container alone doesn't handle input, so we must
+- * forward handleInput manually.
+- */
+-class SettingsOverlay extends Container {
+-  constructor(
+-    title: string,
+-    private readonly settingsList: SettingsList,
+-  ) {
+-    super();
+-    this.addChild(new DynamicBorder());
+-    this.addChild(new Text(title, 0, 0));
+-    this.addChild(settingsList);
+-    this.addChild(new DynamicBorder());
+-  }
+-
+-  handleInput(data: string) {
+-    this.settingsList.handleInput(data);
+-  }
++interface SettingItem {
++  id: string;
++  label: string;
++  currentValue: string;
++  description: string;
++  values?: readonly string[];
++}
+ 
+-  invalidate() {
+-    this.settingsList.invalidate();
++async function showSettings(
++  ctx: ExtensionCommandContext,
++  items: SettingItem[],
++  onChange: (id: string, value: string) => void,
++): Promise<void> {
++  let selected = 0;
++  const widestLabel = Math.max(...items.map((item) => visibleWidth(item.label)));
++
++  // Return to the same row after choosing or cancelling a model.
++  while (await ctx.ui.custom<boolean>((ui, theme, keys, done) => {
++    const revision = signal(0);
++    return jsx("canvas", {
++      paint(width: number): string[] {
++        revision();
++        const height = ui.size().rows;
++        const item = items[selected];
++        const description = wrap(theme.fg("muted", item.description), width).slice(0, Math.max(0, height - 6));
++        const visible = Math.max(1, Math.min(10, height - description.length - 5));
++        const first = Math.max(0, Math.min(selected - Math.floor(visible / 2), items.length - visible));
++        const labelWidth = Math.min(widestLabel, Math.floor(width / 2));
++        const border = theme.fg("borderMuted", "─".repeat(width));
++        const rows = [border, theme.fg("accent", truncate(`pruner settings (${selected + 1}/${items.length})`, width))];
++        for (let i = first; i < Math.min(first + visible, items.length); i++) {
++          const row = items[i];
++          const label = truncate(row.label, labelWidth, "…", true);
++          const line = truncate(`${i === selected ? "› " : "  "}${label}  ${row.currentValue}`, width);
++          rows.push(i === selected ? theme.fg("accent", line) : line);
++        }
++        rows.push(...description, theme.fg("dim", truncate("Enter/Space change • Esc close", width)), border);
++        return rows;
++      },
++      onKey(key: KeyEvent): boolean {
++        if (key.kind === "release") return false;
++        if (keys.matches(key, "tui.select.up")) {
++          selected = (selected - 1 + items.length) % items.length;
++        } else if (keys.matches(key, "tui.select.down")) {
++          selected = (selected + 1) % items.length;
++        } else if (keys.matches(key, "tui.select.confirm") || key.id === "space") {
++          const item = items[selected];
++          if (item.id === "summarizerModel") {
++            done(true);
++            return true;
++          }
++          if (!item.values?.length) return true;
++          item.currentValue = item.values[(item.values.indexOf(item.currentValue) + 1) % item.values.length];
++          onChange(item.id, item.currentValue);
++        } else if (keys.matches(key, "tui.select.cancel")) {
++          done(false);
++          return true;
++        } else {
++          return true;
++        }
++        revision.set(revision.peek() + 1);
++        return true;
++      },
++    });
++  }, { overlay: true })) {
++    const modelItem = items[selected];
++    const defaultModel = { label: "default (active model)", description: "Use the active model for summarization" };
++    const models = [defaultModel, ...ctx.modelRegistry.getAvailable().map((model) => ({
++      label: `${model.provider}/${model.id}`,
++      description: model.name,
++    }))];
++    const selectedLabel = modelItem.currentValue === "default" ? defaultModel.label : modelItem.currentValue;
++    const choice = await ctx.ui.select("Summarizer model", models, {
++      initialIndex: Math.max(0, models.findIndex((model) => model.label === selectedLabel)),
++    });
++    if (choice !== undefined) {
++      modelItem.currentValue = choice === defaultModel.label ? "default" : choice;
++      onChange(modelItem.id, modelItem.currentValue);
++    }
+   }
+ }
+ 
+@@ -359,7 +415,7 @@ function startPrunerWidget(
+     receivedChars: 0,
+   }));
+ 
+-  // Capture tui reference from the factory so updateRow can call requestRender.
++  // Capture the OMP rows host when the widget mounts.
+   let requestRender: (() => void) | undefined;
+   let animationTimer: ReturnType<typeof setInterval> | undefined;
+ 
+@@ -395,14 +451,22 @@ function startPrunerWidget(
+     requestRender?.();
+   };
+ 
++  const stopWidget = () => {
++    stopAnimationLoop();
++    requestRender = undefined;
++  };
++
+   ctx.ui.setWidget(
+     PROGRESS_WIDGET_ID,
+-    (tui, _theme) => {
+-      requestRender = () => tui.requestRender();
++    (ui) => {
++      const redraw = () => ui.requestRender();
++      requestRender = redraw;
+       syncAnimationLoop();
+       return {
+-        invalidate() {},
+-        render(_width: number): string[] {
++        dispose() {
++          if (requestRender === redraw) stopWidget();
++        },
++        render(): string[] {
+           return rows.map((row) => {
+             const count = `${row.toolCallCount} tool call${row.toolCallCount === 1 ? "" : "s"}`;
+             if (row.status === "running") {
+@@ -435,8 +499,7 @@ function startPrunerWidget(
+       }
+     },
+     clearWidget() {
+-      stopAnimationLoop();
+-      requestRender = undefined;
++      stopWidget();
+       ctx.ui.setWidget(PROGRESS_WIDGET_ID, undefined);
+     },
+   };
+@@ -482,7 +545,6 @@ export function registerCommands(
+         // ── /pruner settings ── interactive overlay ──
+         case "settings": {
+           const config = currentConfig.value;
+-          const availableModels = ctx.modelRegistry?.getAvailable() ?? [];
+ 
+           const items: SettingItem[] = [
+             {
+@@ -509,38 +571,8 @@ export function registerCommands(
+             {
+               id: "summarizerModel",
+               label: "Summarizer model",
+-              values: [config.summarizerModel], // show current value as the cycling option
+               currentValue: config.summarizerModel,
+               description: "Model used for summarizing tool outputs — press Enter to browse models",
+-              submenu: (currentValue: string, done: (newValue?: string) => void) => {
+-                const modelItems: SettingItem[] = [
+-                  {
+-                    id: "default",
+-                    label: "default (active model)",
+-                    values: ["default"],
+-                    currentValue: currentValue === "default" ? "default" : "",
+-                    description: "Use the currently active model for summarization",
+-                  },
+-                  ...availableModels.map((m) => {
+-                    const displayId = `${m.provider}/${m.id}`;
+-                    return {
+-                      id: displayId,
+-                      label: displayId,
+-                      values: [displayId],
+-                      currentValue: currentValue === displayId ? displayId : "",
+-                      description: m.name || displayId,
+-                    };
+-                  }),
+-                ];
+-                return new SettingsList(
+-                  modelItems,
+-                  15,
+-                  getSettingsListTheme(),
+-                  (_id: string, newValue: string) => done(newValue),
+-                  () => done(undefined), // onCancel — ESC closes submenu, returns to parent
+-                  { enableSearch: true },
+-                );
+-              },
+             },
+             {
+               id: "summarizerThinking",
+@@ -690,32 +722,23 @@ export function registerCommands(
+               description: `Only purge arg bodies at least this many chars. Currently ${config.purgeErrors.minArgChars}.`,
+             },
+             {
+-              // Read-only display row. Editing goes through `/pruner protected-tools`
+-              // because SettingsList.submenu requires a synchronous Component,
+-              // while editing a free-form list needs `ctx.ui.input()` (async).
++              // Read-only: edit with /pruner protected-tools or /pruner protected-paths.
+               id: "protectedTools",
+               label: "Protected tools",
+-              values: [protectedToolsDisplay(config.protectedTools)],
+               currentValue: protectedToolsDisplay(config.protectedTools),
+               description: protectedToolsDescription(config),
+             },
+             {
+               id: "protectedPaths",
+               label: "Protected paths",
+-              values: [protectedToolsDisplay(config.protectedPaths)],
+               currentValue: protectedToolsDisplay(config.protectedPaths),
+               description: protectedPathsDescription(config),
+             },
+           ];
+ 
+-          let settingsList: SettingsList;
+-          let closeSettingsOverlay = () => {};
++          let saved = Promise.resolve();
+ 
+           const onChange = (id: string, newValue: string) => {
+-            // Read-only row — SettingsList still fires onChange when the user
+-            // presses Enter on a single-value item. Short-circuit so we don't
+-            // do a redundant saveConfig / status-widget refresh on no-op presses.
+-            if (id === "protectedTools" || id === "protectedPaths") return;
+             const newConfig = { ...currentConfig.value };
+             if (id === "enabled") {
+               newConfig.enabled = newValue === "true";
+@@ -825,34 +848,15 @@ export function registerCommands(
+               };
+             }
+             currentConfig.value = newConfig;
+-            saveConfig(newConfig);
++            // Fast successive changes must reach disk in the order they were made.
++            saved = saved.then(() => saveConfig(newConfig)).catch((error) => {
++              ctx.ui.notify(`pruner: could not save settings: ${error instanceof Error ? error.message : String(error)}`, "error");
++            });
+             setPruneStatusWidget(ctx, newConfig, getLiveReclaim());
+-            settingsList?.invalidate();
+           };
+ 
+-          settingsList = new SettingsList(
+-            items,
+-            10,
+-            getSettingsListTheme(),
+-            onChange,
+-            () => closeSettingsOverlay(), // onCancel — close the custom overlay
+-            { enableSearch: false },
+-          );
+-
+-          // Use ctx.ui.custom() to show the settings list as an overlay.
+-          // The factory receives (tui, theme, keybindings, done) and returns a Component.
+-          // Wire Escape through the SettingsList constructor's onCancel callback instead
+-          // of mutating private SettingsList fields.
+-          await ctx.ui.custom(
+-            (_tui, _theme, _keybindings, done) => {
+-              closeSettingsOverlay = () => done(undefined);
+-              return new SettingsOverlay("pruner settings", settingsList);
+-            },
+-            {
+-              overlay: true,
+-              overlayOptions: { width: 60 },
+-            },
+-          );
++          await showSettings(ctx, items, onChange);
++          await saved;
+           break;
+         }
+ 
+@@ -898,14 +902,8 @@ export function registerCommands(
+           }
+ 
+           await ctx.ui.custom(
+-            (_tui, theme, _keybindings, done) => {
+-              const browser = new TreeBrowser(roots, theme, () => done(undefined));
+-              return browser;
+-            },
+-            {
+-              overlay: true,
+-              overlayOptions: { width: "80%", maxHeight: "70%", anchor: "center" },
+-            },
++            (ui, theme, keybindings, done) => new TreeBrowser(roots, ui, theme, keybindings, () => done(undefined)).view(),
++            { overlay: true },
+           );
+           break;
+         }
+@@ -1082,12 +1080,11 @@ export function registerCommands(
+             onBatchTextProgress: (index, _total, _batch, receivedChars) => {
+               updateRow(index, "running", receivedChars);
+             },
++          }).finally(() => {
++            clearWidget();
++            setPruneStatusWidget(ctx, currentConfig.value, getLiveReclaim());
+           });
+ 
+-          // Remove the widget and restore the normal footer status.
+-          clearWidget();
+-          setPruneStatusWidget(ctx, currentConfig.value, getLiveReclaim());
+-
+           if (!result.ok) {
+             const suffix = "error" in result && result.error ? ` (${result.error})` : "";
+             ctx.ui.notify(`pruner: nothing flushed — ${result.reason}${suffix}`, result.reason === "empty" ? "info" : "warning");
+@@ -1293,9 +1290,13 @@ export function registerCommands(
+     const turnIndex = details?.turnIndex ?? "?";
+     const toolCount = normalizeSummaryToolCallRefs(details).length;
+     const header = theme.fg("accent", `[pruner] Turn ${turnIndex} summary (${toolCount} tool${toolCount === 1 ? "" : "s"})`);
++    let text = header;
+     if (expanded) {
+-      return new Text(header + "\n" + message.content, 0, 0);
++      const content = typeof message.content === "string"
++        ? message.content
++        : message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
++      text += `\n${content}`;
+     }
+-    return new Text(header, 0, 0);
++    return { render: (width) => wrap(text, width) };
+   });
+ }
+\ No newline at end of file
+diff --git a/src/tree-browser.ts b/src/tree-browser.ts
+index 6a513f2..cb6552b 100644
+--- a/src/tree-browser.ts
++++ b/src/tree-browser.ts
+@@ -1,8 +1,7 @@
+-import type { Component } from "@earendil-works/pi-tui";
+-import { Markdown, getKeybindings, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+-import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionCommandContext, ExtensionTheme, ExtensionUiHost, KeybindingsManager } from "@oh-my-pi/pi-coding-agent";
++import { jsx, signal, type KeyEvent } from "@oh-my-pi/pi-tui";
++import { renderMarkdownFrame } from "@oh-my-pi/pi-tui/text/markdown/render";
++import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+ import type { ToolCallRecord } from "./types.js";
+ import { CUSTOM_TYPE_SUMMARY } from "./types.js";
+ import { normalizeSummaryToolCallRefs } from "./summary-refs.js";
+@@ -23,15 +22,11 @@ export interface TreeNode {
+   charCount?: number;
+ }
+ 
+-interface VisibleRow {
+-  node: TreeNode;
+-  index: number;
+-}
+-
+ interface SummaryOverlayState {
+   title: string;
+   text: string;
+   scrollOffset: number;
++  rendered?: { width: number; rows: readonly string[] };
+ }
+ 
+ // ── Formatting helpers ──────────────────────────────────────────────────────
+@@ -42,42 +37,15 @@ function formatChars(n: number): string {
+   return `${n}`;
+ }
+ 
+-function padToWidth(str: string, width: number): string {
+-  const vis = visibleWidth(str);
+-  if (vis >= width) return str;
+-  return str + " ".repeat(width - vis);
+-}
+-
+-function isCtrlO(data: string): boolean {
+-  return matchesKey(data, "ctrl+o") || data === "\u000f";
+-}
+-
+-// ── Box drawing ─────────────────────────────────────────────────────────────
+-
+-function boxLines(
+-  lines: string[],
+-  width: number,
+-  title: string,
+-  theme: Theme,
+-): string[] {
+-  const innerWidth = Math.max(0, width - 2);
+-  const result: string[] = [];
+-
+-  // Top border with title
+-  const titlePrefix = title ? `─ ${title} ` : "";
+-  const titleVis = visibleWidth(titlePrefix);
+-  const topFill = "─".repeat(Math.max(0, innerWidth - titleVis));
+-  result.push("┌" + titlePrefix + topFill + "┐");
+-
+-  // Content lines
+-  for (const line of lines) {
+-    result.push("│" + padToWidth(line, innerWidth) + "│");
+-  }
+-
+-  // Bottom border
+-  result.push("└" + "─".repeat(innerWidth) + "┘");
+-
+-  return result;
++function boxLines(lines: string[], width: number, title: string): string[] {
++  if (width < 2) return lines.map((line) => truncate(line, width));
++  const innerWidth = width - 2;
++  const header = truncate(`─ ${title} `, innerWidth);
++  return [
++    `┌${header}${"─".repeat(innerWidth - visibleWidth(header))}┐`,
++    ...lines.map((line) => `│${truncate(line, innerWidth, "…", true)}│`),
++    `└${"─".repeat(innerWidth)}┘`,
++  ];
+ }
+ 
+ // ── Tree data builder ───────────────────────────────────────────────────────
+@@ -99,11 +67,9 @@ export function buildPruneTree(
+   let summaryIndex = 0;
+ 
+   for (const entry of branch) {
+-    if (entry.type !== "custom_message") continue;
+-    const customEntry = entry as any;
+-    if (customEntry.customType !== CUSTOM_TYPE_SUMMARY) continue;
++    if (entry.type !== "custom_message" || entry.customType !== CUSTOM_TYPE_SUMMARY) continue;
+ 
+-    const details = customEntry.details as {
++    const details = entry.details as {
+       toolCallRefs?: { shortId: string; toolCallId: string }[];
+       toolCallIds?: string[];
+       toolNames: string[];
+@@ -125,7 +91,7 @@ export function buildPruneTree(
+     }
+ 
+     const summaryText =
+-      typeof customEntry.content === "string" ? customEntry.content : "";
++      typeof entry.content === "string" ? entry.content : "";
+     const summaryChars = summaryText.length;
+     const totalOriginalChars = children.reduce(
+       (sum, c) => sum + (c.charCount ?? 0),
+@@ -171,212 +137,134 @@ function toolCallNode(record: ToolCallRecord, depth: number): TreeNode {
+   };
+ }
+ 
+-// ── TreeBrowser component ───────────────────────────────────────────────────
++// ── Tree browser ───────────────────────────────────────────────────────────
+ 
+-export class TreeBrowser implements Component {
+-  private flatRows: VisibleRow[] = [];
++export class TreeBrowser {
++  private readonly flatRows: TreeNode[] = [];
++  private readonly revision = signal(0);
+   private selectedIndex = 0;
+-  private theme: Theme;
+-  private onDone: () => void;
+   private summaryOverlay: SummaryOverlayState | null = null;
+ 
+   constructor(
+     private readonly roots: TreeNode[],
+-    theme: Theme,
+-    onDone: () => void,
++    private readonly ui: ExtensionUiHost,
++    private readonly theme: ExtensionTheme,
++    private readonly keys: KeybindingsManager,
++    private readonly onDone: () => void,
+   ) {
+-    this.theme = theme;
+-    this.onDone = onDone;
+     this.rebuildFlatRows();
+   }
+ 
+-  invalidate(): void {
+-    this.rebuildFlatRows();
++  view() {
++    return jsx("canvas", {
++      paint: (width: number) => {
++        this.revision();
++        return this.render(width);
++      },
++      onKey: (key: KeyEvent) => {
++        if (key.kind === "release") return false;
++        this.handleKey(key);
++        return true;
++      },
++    });
+   }
+ 
+   private rebuildFlatRows(): void {
+-    this.flatRows = [];
+-    let index = 0;
++    this.flatRows.length = 0;
+     const walk = (nodes: TreeNode[]) => {
+       for (const node of nodes) {
+-        this.flatRows.push({ node, index: index++ });
+-        if (node.expanded && node.children.length > 0) {
+-          walk(node.children);
+-        }
++        this.flatRows.push(node);
++        if (node.expanded) walk(node.children);
+       }
+     };
+     walk(this.roots);
+-    if (this.selectedIndex >= this.flatRows.length) {
+-      this.selectedIndex = Math.max(0, this.flatRows.length - 1);
+-    }
++    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.flatRows.length - 1));
+   }
+ 
+-  handleInput(data: string): void {
+-    const kb = getKeybindings();
++  private handleKey(key: KeyEvent): void {
++    const up = this.keys.matches(key, "tui.select.up");
++    const down = this.keys.matches(key, "tui.select.down");
++    const close = this.keys.matches(key, "tui.select.cancel") || key.id === "q";
++    const openSummary = key.id === "ctrl+o";
+ 
+     if (this.summaryOverlay) {
+-      if (kb.matches(data, "tui.select.up")) {
++      if (up) {
+         this.summaryOverlay.scrollOffset = Math.max(0, this.summaryOverlay.scrollOffset - 1);
+-      } else if (kb.matches(data, "tui.select.down")) {
+-        this.summaryOverlay.scrollOffset += 1;
+-      } else if (kb.matches(data, "tui.select.cancel") || data === "q" || isCtrlO(data)) {
++      } else if (down) {
++        this.summaryOverlay.scrollOffset++;
++      } else if (close || openSummary) {
+         this.summaryOverlay = null;
++      } else {
++        return;
+       }
+-      return;
+-    }
+-
+-    if (kb.matches(data, "tui.select.up")) {
+-      this.selectedIndex =
+-        this.selectedIndex === 0
+-          ? this.flatRows.length - 1
+-          : this.selectedIndex - 1;
+-    } else if (kb.matches(data, "tui.select.down")) {
+-      this.selectedIndex =
+-        this.selectedIndex === this.flatRows.length - 1
+-          ? 0
+-          : this.selectedIndex + 1;
+-    } else if (kb.matches(data, "tui.select.confirm") || data === " ") {
+-      const row = this.flatRows[this.selectedIndex];
+-      if (row && !row.node.isLeaf) {
+-        row.node.expanded = !row.node.expanded;
+-        this.rebuildFlatRows();
+-      }
+-    } else if (isCtrlO(data)) {
+-      this.openSelectedSummary();
+-    } else if (kb.matches(data, "tui.select.cancel") || data === "q") {
++    } else if (close) {
+       this.onDone();
++      return;
++    } else if (up || down) {
++      const size = this.flatRows.length;
++      if (size === 0) return;
++      this.selectedIndex = (this.selectedIndex + (up ? -1 : 1) + size) % size;
++    } else if (this.keys.matches(key, "tui.select.confirm") || key.id === "space") {
++      const node = this.flatRows[this.selectedIndex];
++      if (!node || node.isLeaf) return;
++      node.expanded = !node.expanded;
++      this.rebuildFlatRows();
++    } else if (openSummary) {
++      const node = this.flatRows[this.selectedIndex];
++      if (!node || node.depth !== 0 || !node.detail) return;
++      this.summaryOverlay = { title: node.label, text: node.detail, scrollOffset: 0 };
++    } else {
++      return;
+     }
++    this.revision.set(this.revision.peek() + 1);
+   }
+ 
+-  render(width: number): string[] {
+-    const innerWidth = Math.max(0, width - 2);
++  private render(width: number): string[] {
++    const height = Math.floor(this.ui.size().rows * 0.7);
++    if (this.summaryOverlay) return this.renderSummary(this.summaryOverlay, width, height);
+ 
+-    let baseLines: string[];
+-    if (this.flatRows.length === 0) {
++    const count = this.flatRows.length;
++    if (count === 0) {
+       const msg = this.theme.fg("muted", "(no pruned tool calls in this session)");
+-      baseLines = boxLines([msg], width, "Pruned Tool Calls", this.theme);
+-    } else {
+-      const contentLines: string[] = [
+-        this.theme.fg("dim", "Enter/Space expand • Ctrl-O open summary • Esc/q close"),
+-        "",
+-      ];
+-      for (let i = 0; i < this.flatRows.length; i++) {
+-        const row = this.flatRows[i];
+-        const line = this.renderRow(row.node, innerWidth, i === this.selectedIndex);
+-        contentLines.push(line);
+-      }
+-
+-      baseLines = boxLines(contentLines, width, "Pruned Tool Calls", this.theme);
++      return boxLines([msg], width, "Pruned Tool Calls");
+     }
+ 
+-    if (!this.summaryOverlay) {
+-      return baseLines;
++    const visible = Math.max(1, height - 4);
++    const first = Math.max(0, Math.min(this.selectedIndex - Math.floor(visible / 2), count - visible));
++    const position = count > visible ? ` (${this.selectedIndex + 1}/${count})` : "";
++    const lines = [this.theme.fg("dim", "Enter/Space expand • Ctrl-O open summary • Esc/q close"), ""];
++    for (let i = first; i < Math.min(first + visible, count); i++) {
++      lines.push(this.renderRow(this.flatRows[i], Math.max(0, width - 2), i === this.selectedIndex));
+     }
+-
+-    return this.renderWithSummaryOverlay(baseLines, width);
++    return boxLines(lines, width, `Pruned Tool Calls${position}`);
+   }
+ 
+-  private openSelectedSummary(): void {
+-    const row = this.flatRows[this.selectedIndex];
+-    if (!row || row.node.isLeaf || !row.node.detail) {
+-      return;
++  private renderSummary(overlay: SummaryOverlayState, width: number, height: number): string[] {
++    const innerWidth = Math.max(1, width - 2);
++    if (overlay.rendered?.width !== innerWidth) {
++      const { rows } = renderMarkdownFrame(overlay.text, innerWidth, { theme: this.theme, paddingX: 1 });
++      overlay.rendered = { width: innerWidth, rows };
+     }
+-
+-    this.summaryOverlay = {
+-      title: row.node.label,
+-      text: row.node.detail,
+-      scrollOffset: 0,
+-    };
+-  }
+-
+-  private renderWithSummaryOverlay(baseLines: string[], width: number): string[] {
+-    const overlay = this.summaryOverlay;
+-    if (!overlay) return baseLines;
+-
+-    const overlayWidth = Math.max(60, width - 2);
+-    const overlayInnerWidth = Math.max(1, overlayWidth - 2);
+-    const markdown = new Markdown(overlay.text, 1, 0, getMarkdownTheme());
+-    const markdownLines = markdown.render(Math.max(1, overlayInnerWidth));
+-    const reservedLines = 5;
+-    const maxContentHeight = Math.max(12, Math.min(markdownLines.length, baseLines.length + 8));
+-    const maxScroll = Math.max(0, markdownLines.length - maxContentHeight);
++    const { rows } = overlay.rendered;
++    const visible = Math.max(1, height - 6);
++    const maxScroll = Math.max(0, rows.length - visible);
+     overlay.scrollOffset = Math.min(overlay.scrollOffset, maxScroll);
+-
+-    const visibleContent = markdownLines.slice(
+-      overlay.scrollOffset,
+-      overlay.scrollOffset + maxContentHeight,
+-    );
+-
+-    const footer = this.theme.fg(
+-      "dim",
+-      `↑/↓ scroll • Ctrl-O/Esc/q close${maxScroll > 0 ? ` • ${overlay.scrollOffset + 1}-${Math.min(overlay.scrollOffset + maxContentHeight, markdownLines.length)} / ${markdownLines.length}` : ""}`,
+-    );
+-    const overlayLines = boxLines(
+-      [
+-        this.theme.fg("accent", truncateToWidth(overlay.title, overlayInnerWidth, "…", false)),
+-        this.theme.fg("dim", "Pruned summary message"),
+-        "",
+-        ...visibleContent,
+-        "",
+-        footer,
+-      ],
+-      overlayWidth,
+-      "Pruned Summary",
+-      this.theme,
+-    );
+-
+-    const canvasHeight = Math.max(baseLines.length, overlayLines.length + 2);
+-    const blankLine = " ".repeat(width);
+-    const composed = Array.from({ length: canvasHeight }, (_, index) => baseLines[index] ?? blankLine);
+-    const startRow = Math.max(0, Math.floor((canvasHeight - overlayLines.length) / 2));
+-    const leftPad = Math.max(0, Math.floor((width - overlayWidth) / 2));
+-    const rightPad = Math.max(0, width - leftPad - overlayWidth);
+-
+-    for (let i = 0; i < overlayLines.length && startRow + i < composed.length; i++) {
+-      composed[startRow + i] = " ".repeat(leftPad) + overlayLines[i] + " ".repeat(rightPad);
+-    }
+-
+-    return composed;
++    const end = Math.min(overlay.scrollOffset + visible, rows.length);
++    const position = maxScroll > 0 ? ` (${overlay.scrollOffset + 1}-${end}/${rows.length})` : "";
++    return boxLines([
++      this.theme.fg("accent", overlay.title),
++      this.theme.fg("dim", "Pruned summary message"),
++      ...rows.slice(overlay.scrollOffset, end),
++      "",
++      this.theme.fg("dim", "↑/↓ scroll • Ctrl-O/Esc/q close"),
++    ], width, `Pruned Summary${position}`);
+   }
+ 
+-  private renderRow(
+-    node: TreeNode,
+-    width: number,
+-    isSelected: boolean,
+-  ): string {
++  private renderRow(node: TreeNode, width: number, isSelected: boolean): string {
+     const indent = "  ".repeat(node.depth);
+-    const prefix = node.isLeaf
+-      ? "  "
+-      : node.expanded
+-        ? "▾ "
+-        : "▸ ";
+-
+-    let text: string;
+-    if (node.isLeaf) {
+-      text = this.theme.fg("text", node.label);
+-    } else {
+-      text = this.theme.fg("accent", node.label);
+-    }
+-
+-    const fullLine = indent + prefix + text;
+-    const plainText = indent + prefix + node.label;
+-    const visibleLen = visibleWidth(plainText);
+-
+-    let rendered: string;
+-    if (visibleLen > width) {
+-      rendered = truncateToWidth(fullLine, width, "…", false);
+-    } else {
+-      rendered = fullLine;
+-    }
+-
+-    if (isSelected) {
+-      const padLen = width - visibleWidth(rendered);
+-      if (padLen > 0) {
+-        rendered += " ".repeat(padLen);
+-      }
+-      rendered = this.theme.bg("selectedBg", rendered);
+-    }
+-
+-    return rendered;
++    const prefix = node.isLeaf ? "  " : node.expanded ? "▾ " : "▸ ";
++    const text = this.theme.fg(node.isLeaf ? "text" : "accent", node.label);
++    const line = truncate(indent + prefix + text, width, "…", isSelected);
++    return isSelected ? this.theme.bg("selectedBg", line) : line;
+   }
+ }

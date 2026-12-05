@@ -1,3 +1,4 @@
+diff --git a/index.ts b/index.ts
 --- a/index.ts
 +++ b/index.ts
 @@ -795,8 +795,15 @@

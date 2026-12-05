@@ -1,0 +1,2469 @@
+diff --git a/ask-user-question.ts b/ask-user-question.ts
+index 300c782..2161a66 100644
+--- a/ask-user-question.ts
++++ b/ask-user-question.ts
+@@ -1,5 +1,4 @@
+-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+-import { isKeyRelease, isKeyRepeat, matchesKey, type OverlayHandle, type TUI } from "@earendil-works/pi-tui";
++import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import {
+ 	COLLAPSE_KEY_OFF,
+ 	formatKeySpecForDisplay,
+@@ -16,7 +15,7 @@ import {
+ // Static import is fine — rpc-fallback pulls only types + the i18n bridge,
+ // none of the ~560ms TUI render graph that QuestionnaireSession lazy-loads.
+ import { type DialogUI, hasDialogUI, runRpcQuestionnaire } from "./rpc-fallback.js";
+-import { displayLabel, t } from "./state/i18n-bridge.js";
++import { displayLabel } from "./state/i18n-bridge.js";
+ import { sentinelsToAppend } from "./state/row-intent.js";
+ import { buildQuestionnaireResponse, buildToolResult } from "./tool/response-envelope.js";
+ import {
+@@ -106,23 +105,16 @@ export const PREWARM_DELAY_MS = 2000;
+ 
+ type SessionModule = typeof import("./state/questionnaire-session.js");
+ 
+-type SessionRef = { current: import("./state/questionnaire-session.js").QuestionnaireSession | null };
+-type OverlayHandleRef = { current: OverlayHandle | undefined };
++type TerminalOutcome = QuestionnaireResult | { resume: Promise<QuestionnaireResult | undefined> } | undefined;
+ 
+ type SessionLoad =
+ 	| { ok: true; module: SessionModule }
+ 	| { ok: false; error: Extract<QuestionnaireError, "session_load_failed" | "stale_module_cache">; message: string };
+ 
+ /**
+- * Lazy-load the ~560ms QuestionnaireSession view/TUI render graph, guarding
+- * the two failure shapes of issue #107. Pi's jiti loader registers a module in
+- * its graph cache BEFORE evaluating the body and does not evict it when
+- * evaluation throws (jiti 2.7.0), so one failed load — e.g. `pnpm install
+- * --force` replacing the store entry mid-session — leaves every later import
+- * of this specifier resolving to a namespace without the class. That state is
+- * unrecoverable in-process (cache-busting specifiers fail jiti resolution);
+- * both branches therefore return an LLM-facing envelope that names the restart
+- * requirement instead of leaking a bare "not a constructor" TypeError.
++ * Lazy-load the session plugin graph so RPC and non-interactive registration
++ * do not depend on terminal rendering. Report an unavailable session before
++ * prompting so the model cannot mistake a load failure for a decline.
+  */
+ export async function loadQuestionnaireSession(): Promise<SessionLoad> {
+ 	let mod: SessionModule;
+@@ -144,91 +136,78 @@ export async function loadQuestionnaireSession(): Promise<SessionLoad> {
+ }
+ 
+ /**
+- * Register the raw terminal listener that toggles collapse while the overlay is hidden.
+- * Returns the remover, or undefined when the key is off / the host has no raw input hook —
+- * callers derive `canReopenWhileHidden` from that.
++ * Native ask/form dialogs use different custom-answer, note and submission
++ * rules. Keep the questionnaire view and leave the RPC walker unchanged.
++ * OMP cannot hide an overlay in place; close it on collapse and remount the
++ * same session on expand, with a widget showing the re-open hint in between.
+  */
+-function registerCollapseKeyListener(
++async function runTerminalQuestionnaire(
+ 	ctx: ExtensionContext,
+-	collapseKey: string,
+-	sessionRef: SessionRef,
+-	overlayHandleRef: OverlayHandleRef,
+-): (() => void) | undefined {
+-	if (collapseKey === COLLAPSE_KEY_OFF || typeof ctx.ui.onTerminalInput !== "function") return undefined;
+-	let hasAnnouncedHide = false;
+-	return ctx.ui.onTerminalInput((data) => {
+-		const handle = overlayHandleRef.current;
+-		if (!handle) return undefined;
+-		// Only act while the questionnaire is hidden (its handleInput is
+-		// unreachable) or actually focused. When some other overlay is on
+-		// top (e.g. `/btw`), leave the keystroke to that overlay instead of
+-		// toggling the questionnaire from underneath it.
+-		if (!handle.isHidden() && !handle.isFocused()) return undefined;
+-		if (!matchesKey(data, collapseKey as Parameters<typeof matchesKey>[1])) return undefined;
+-		// Kitty-protocol terminals report press, repeat, and release separately.
+-		// Toggle only on the initial press so a tap does not immediately reopen
+-		// the overlay and a held key does not toggle it repeatedly.
+-		if (isKeyRelease(data) || isKeyRepeat(data)) return { consume: true };
+-		sessionRef.current?.toggleCollapsedExternal();
+-		if (handle.isHidden() && !hasAnnouncedHide) {
+-			hasAnnouncedHide = true;
+-			ctx.ui.notify?.(`ask_user_question hidden — press ${formatKeySpecForDisplay(collapseKey)} to reopen`, "info");
+-		}
+-		return { consume: true };
+-	});
+-}
++	toolCallId: string,
++	typed: QuestionParams,
++	Session: SessionModule["QuestionnaireSession"],
++	signal: AbortSignal | undefined,
++): Promise<QuestionnaireResult | undefined> {
++	const collapseKey = resolveCollapseKey(loadConfig());
++	const itemsByTab = typed.questions.map(buildItemsForQuestion);
++	const widgetKey = `ask_user_question:${toolCallId}`;
++	let session: InstanceType<SessionModule["QuestionnaireSession"]> | undefined;
++	let finishDialog: (result: TerminalOutcome) => void;
++	let hidden: PromiseWithResolvers<QuestionnaireResult | undefined> | undefined;
++	let announced = false;
++	const removeInput = collapseKey !== COLLAPSE_KEY_OFF && typeof ctx.ui.onTerminalInput === "function"
++		? ctx.ui.onTerminalInput((data) => {
++				if (hidden && session?.handleCollapsedInput(data)) return { consume: true };
++			})
++		: undefined;
++	const onAbort = () => hidden?.resolve(undefined);
++	signal?.addEventListener("abort", onAbort, { once: true });
+ 
+-/**
+- * Build the `ctx.ui.custom` component factory: constructs the session (capturing it in
+- * `sessionRef`) and exposes its component. `editInput` keeps its two dynamic imports —
+- * they must stay lazy per-invocation.
+- */
+-function makeSessionFactory(config: {
+-	ctx: ExtensionContext;
+-	typed: QuestionParams;
+-	itemsByTab: WrappingSelectItem[][];
+-	collapseKey: string;
+-	canReopenWhileHidden: boolean;
+-	sessionRef: SessionRef;
+-	Session: SessionModule["QuestionnaireSession"];
+-}) {
+-	const { ctx, typed, itemsByTab, collapseKey, canReopenWhileHidden, sessionRef, Session } = config;
+-	return (
+-		tui: TUI,
+-		theme: Theme,
+-		keybindings: import("./state/questionnaire-session.js").QuestionnaireSessionConfig["keybindings"],
+-		done: (result: QuestionnaireResult) => void,
+-	): import("./state/questionnaire-session.js").QuestionnaireSessionComponent => {
+-		const session = new Session({
+-			tui,
+-			theme,
+-			params: typed,
+-			itemsByTab,
+-			done,
+-			keybindings,
+-			editInput: async (value) => {
+-				try {
+-					const [{ SettingsManager }, { editWithExternalEditor }] = await Promise.all([
+-						import("@earendil-works/pi-coding-agent"),
+-						import("./state/external-editor.js"),
+-					]);
+-					const editorCommand = SettingsManager.create(ctx.cwd, undefined, {
+-						projectTrusted: ctx.isProjectTrusted(),
+-					}).getExternalEditorCommand();
+-					if (!editorCommand) throw new Error("No external editor command is configured");
+-					return await editWithExternalEditor(tui, editorCommand, value);
+-				} catch (error) {
+-					const message = error instanceof Error ? error.message : String(error);
+-					ctx.ui.notify(`${t("editor.failed", "External editor failed")}: ${message}`, "error");
+-					return undefined;
+-				}
+-			},
+-			collapseKey,
+-			canReopenWhileHidden,
+-		});
+-		sessionRef.current = session;
+-		return session.component;
+-	};
++	try {
++		for (;;) {
++			const result = await ctx.ui.custom<TerminalOutcome>((ui, theme, keybindings, done) => {
++				finishDialog = done;
++				session ??= new Session({
++					ui,
++					theme,
++					params: typed,
++					itemsByTab,
++					keybindings,
++					collapseKey,
++					notifyEditorError: (message) => ctx.ui.notify(message, "error"),
++					onCollapsed: (view, collapsed) => {
++						if (!removeInput) return;
++						if (!collapsed) {
++							hidden?.resolve(undefined);
++							return;
++						}
++						hidden = Promise.withResolvers<QuestionnaireResult | undefined>();
++						ctx.ui.setWidget(widgetKey, () => ({ render: (width) => view.renderCollapsed(width) }));
++						if (!announced) {
++							announced = true;
++							ctx.ui.notify(`ask_user_question hidden — press ${formatKeySpecForDisplay(collapseKey)} to reopen`, "info");
++						}
++						finishDialog({ resume: hidden.promise });
++					},
++					done: (result) => {
++						if (hidden) hidden.resolve(result);
++						else finishDialog(result);
++					},
++				});
++				return session.mount(ui);
++			}, { overlay: true, signal });
++			if (result === undefined || !("resume" in result)) return result;
++			const resumed = await result.resume;
++			hidden = undefined;
++			ctx.ui.setWidget(widgetKey, undefined);
++			signal?.throwIfAborted();
++			if (resumed !== undefined) return resumed;
++		}
++	} finally {
++		if (hidden) ctx.ui.setWidget(widgetKey, undefined);
++		removeInput?.();
++		signal?.removeEventListener("abort", onAbort);
++	}
+ }
+ 
+ /**
+@@ -309,7 +288,7 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
+ 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
+ 		parameters: QuestionParamsSchema,
+ 
+-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
++		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+ 			const typed = params as unknown as QuestionParams;
+ 			if (!ctx.hasUI) return rejectWithoutUi();
+ 
+@@ -331,12 +310,10 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
+ 			// the sequential dialog walker up front, skipping the TUI render-graph
+ 			// import entirely; RPC builds that predate ctx.mode are caught by the
+ 			// custom()-resolved-undefined backstop below. See ./rpc-fallback.ts.
+-			if ((ctx as { mode?: string }).mode === "rpc" && hasDialogUI(ctx.ui)) {
++			if (ctx.mode === "rpc" && hasDialogUI(ctx.ui)) {
+ 				return runRpcPath(pi, ctx.ui, typed);
+ 			}
+ 
+-			const itemsByTab: WrappingSelectItem[][] = typed.questions.map((q) => buildItemsForQuestion(q));
+-
+ 			// Lazy — QuestionnaireSession pulls the ~560ms view/TUI render graph;
+ 			// load it only when the tool runs, not at extension registration.
+ 			const sessionLoad = await loadQuestionnaireSession();
+@@ -344,51 +321,11 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
+ 				return buildToolResult(sessionLoad.message, { answers: [], cancelled: true, error: sessionLoad.error });
+ 			}
+ 			const { QuestionnaireSession } = sessionLoad.module;
+-			// Resolve the collapse/expand key spec from config. Default is `ctrl+]`; users
+-			// with non-US layouts (e.g. Latin American, where `]` is shifted) can override
+-			// via the `collapseKey` config field. `resolveCollapseKey` also accepts the
+-			// sentinel value `"off"` to disable the shortcut entirely.
+-			const collapseKey = resolveCollapseKey(loadConfig());
+-
+-			// Capture the overlay handle so the session can call `setHidden()` when the
+-			// user toggles collapse, and register a raw terminal input listener for the
+-			// same key so the toggle still works while the overlay is hidden (pi-tui does
+-			// not route input to a hidden overlay's `component.handleInput`).
+-			const sessionRef: SessionRef = { current: null };
+-			const overlayHandleRef: OverlayHandleRef = { current: undefined };
+-			const removeOverlayInputListener = registerCollapseKeyListener(ctx, collapseKey, sessionRef, overlayHandleRef);
+-			// Hiding the overlay is only reversible through the raw listener above, so
+-			// the session may emit `setHidden` only when it was actually registered;
+-			// otherwise collapse falls back to the visible one-line row.
+-			const canReopenWhileHidden = removeOverlayInputListener !== undefined;
+ 
+ 			emitAskUserBlockedEvent(pi, true);
+ 			try {
+ 				emitTerminalAttention();
+-				const result = await ctx.ui.custom<QuestionnaireResult>(
+-					makeSessionFactory({
+-						ctx,
+-						typed,
+-						itemsByTab,
+-						collapseKey,
+-						canReopenWhileHidden,
+-						sessionRef,
+-						Session: QuestionnaireSession,
+-					}),
+-					{
+-						overlay: true,
+-						overlayOptions: {
+-							anchor: "bottom-center",
+-							width: "100%",
+-							maxHeight: "100%",
+-							margin: { left: 0, right: 0, bottom: 0 },
+-						},
+-						onHandle: (handle) => {
+-							overlayHandleRef.current = handle;
+-							sessionRef.current?.setOverlayHandle(handle);
+-						},
+-					},
+-				);
++				const result = await runTerminalQuestionnaire(ctx, toolCallId, typed, QuestionnaireSession, signal);
+ 
+ 				if (result === undefined) {
+ 					return resolveUndefinedResult(ctx, typed);
+@@ -396,7 +333,6 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
+ 
+ 				return buildQuestionnaireResponse(result, typed);
+ 			} finally {
+-				removeOverlayInputListener?.();
+ 				emitAskUserBlockedEvent(pi, false);
+ 			}
+ 		},
+diff --git a/config.ts b/config.ts
+index 5c64569..87c8670 100644
+--- a/config.ts
++++ b/config.ts
+@@ -19,8 +19,7 @@ export interface AskUserQuestionConfig {
+ 	collapseKey?: CollapseKeySpec;
+ }
+ 
+-// Named keys accepted by pi-tui's `matchesKey` (keys.js switch on the parsed base key).
+-// parseKeyId lowercases the id before matching, so lowercase spellings are canonical.
++// Legacy spellings remain valid; the session canonicalizes them to OMP key IDs.
+ const SPECIAL_KEYS = new Set([
+ 	"escape",
+ 	"esc",
+@@ -46,11 +45,8 @@ const SPECIAL_KEYS = new Set([
+ const MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
+ 
+ function isValidCollapseKeySpec(spec: string): boolean {
+-	// Mirror pi-tui's KeyId grammar strictly: zero or more distinct modifiers, then a
+-	// base key that is a single printable character or a named special key. A loose
+-	// check is not enough — pi-tui's `parseKeyId` takes the LAST `+`-part as the key
+-	// and ignores unknown parts, so a typo like `ctr+]` would silently match every
+-	// bare `]` keypress (and the raw terminal listener would consume them globally).
++	// Keep the existing configuration grammar: distinct known modifiers, then
++	// a single printable character or a named key.
+ 	if (!spec) return false;
+ 	if (spec.startsWith("+") || spec.endsWith("+") || spec.includes("++")) return false;
+ 	const parts = spec.split("+");
+@@ -79,8 +75,7 @@ const COMPOUND_KEY_DISPLAY: Record<string, string> = {
+  * Pretty-print a resolved key spec for UI copy: each `+`-part gets its first
+  * character uppercased (`"ctrl+]"` → `"Ctrl+]"`, `"alt+o"` → `"Alt+O"`,
+  * `"f9"` → `"F9"`, `"ctrl+pagedown"` → `"Ctrl+PageDown"`). Display-only — key
+- * matching always uses the raw lowercase spec (`matchesKey` lowercases ids),
+- * so never feed the result back into it.
++ * matching uses OMP's canonical form of the original spec.
+  */
+ export function formatKeySpecForDisplay(spec: CollapseKeySpec): string {
+ 	return spec
+diff --git a/index.ts b/index.ts
+index 08687a9..56ec403 100644
+--- a/index.ts
++++ b/index.ts
+@@ -16,7 +16,7 @@
+  * "Contributing translations" for the full convention.
+  */
+ 
+-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
++import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+ import { registerAskUserQuestionTool } from "./ask-user-question.js";
+ import { registerAskUserQuestionReconciler } from "./reconcile.js";
+ import { I18N_NAMESPACE } from "./state/i18n-bridge.js";
+diff --git a/package.json b/package.json
+index f224701..86eef10 100644
+--- a/package.json
++++ b/package.json
+@@ -47,6 +47,7 @@
+ 		"state/external-editor.ts",
+ 		"state/i18n-bridge.ts",
+ 		"state/key-router.ts",
++		"state/questionnaire-input.ts",
+ 		"state/questionnaire-session.ts",
+ 		"state/row-intent.ts",
+ 		"state/selectors/contract.ts",
+diff --git a/reconcile.ts b/reconcile.ts
+index 75a360d..a8cfb8b 100644
+--- a/reconcile.ts
++++ b/reconcile.ts
+@@ -14,7 +14,7 @@
+  * brief period where RPC was stripped (872ef1c) predates that fallback.
+  */
+ 
+-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import { ASK_USER_QUESTION_TOOL_NAME } from "./ask-user-question.js";
+ 
+ /**
+diff --git a/state/build-questionnaire.ts b/state/build-questionnaire.ts
+index 605e28a..cd43e97 100644
+--- a/state/build-questionnaire.ts
++++ b/state/build-questionnaire.ts
+@@ -1,5 +1,4 @@
+-import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+-import { Editor, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
+ import type { QuestionData } from "../tool/types.js";
+ import {
+ 	type BoundGlobalBinding,
+@@ -20,6 +19,7 @@ import { DialogView } from "../view/dialog-builder.js";
+ import { QuestionnairePropsAdapter } from "../view/props-adapter.js";
+ import type { StatefulView } from "../view/stateful-view.js";
+ import type { TabBodyHeights, TabComponents } from "../view/tab-components.js";
++import { QuestionnaireInput } from "./questionnaire-input.js";
+ import type { PerTabSelector } from "./selectors/contract.js";
+ import { selectActivePreviewPaneIndex } from "./selectors/derivations.js";
+ import {
+@@ -33,7 +33,8 @@ import {
+ import type { QuestionnaireState } from "./state.js";
+ 
+ export interface QuestionnaireBuildConfig {
+-	tui: TUI;
++	requestRender: () => void;
++	size: ExtensionUiHost["size"];
+ 	theme: Theme;
+ 	questions: readonly QuestionData[];
+ 	itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>;
+@@ -51,8 +52,8 @@ export interface QuestionnaireBuildConfig {
+ 
+ export interface QuestionnaireBuilt {
+ 	adapter: QuestionnairePropsAdapter;
+-	notesInput: Editor;
+-	inlineInput: Editor;
++	notesInput: QuestionnaireInput;
++	inlineInput: QuestionnaireInput;
+ 	render: (width: number) => string[];
+ 	invalidate: () => void;
+ }
+@@ -69,19 +70,6 @@ function previewBodyHeights(pane: PreviewPane): (width: number) => TabBodyHeight
+ 	};
+ }
+ 
+-function editorTheme(theme: Theme): EditorTheme {
+-	return {
+-		borderColor: (text) => theme.fg("borderMuted", text),
+-		selectList: {
+-			selectedPrefix: (text) => theme.bg("selectedBg", theme.fg("accent", text)),
+-			selectedText: (text) => theme.bg("selectedBg", theme.bold(text)),
+-			description: (text) => theme.fg("muted", text),
+-			scrollInfo: (text) => theme.fg("dim", text),
+-			noMatch: (text) => theme.fg("warning", text),
+-		},
+-	};
+-}
+-
+ function multiSelectBodyHeights(view: MultiSelectView): (width: number) => TabBodyHeights {
+ 	return (width) => {
+ 		const h = view.naturalHeight(width);
+@@ -109,7 +97,8 @@ export function buildQuestionnaire(config: QuestionnaireBuildConfig): Questionna
+  * discarded once the handle is returned.
+  */
+ class QuestionnaireBuilder {
+-	private readonly tui: QuestionnaireBuildConfig["tui"];
++	private readonly requestRender: QuestionnaireBuildConfig["requestRender"];
++	private readonly size: QuestionnaireBuildConfig["size"];
+ 	private readonly theme: Theme;
+ 	private readonly questions: readonly QuestionData[];
+ 	private readonly itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>;
+@@ -119,14 +108,14 @@ class QuestionnaireBuilder {
+ 	private readonly collapseKey: string;
+ 
+ 	private readonly selectTheme: WrappingSelectTheme;
+-	private readonly markdownTheme = getMarkdownTheme();
+-	private readonly notesInput: Editor;
+-	private readonly inlineInput: Editor;
+-	private readonly getTerminalWidth = () => this.tui.terminal.columns;
+-	private readonly getTerminalRows = () => this.tui.terminal.rows;
++	private readonly notesInput: QuestionnaireInput;
++	private readonly inlineInput: QuestionnaireInput;
++	private readonly getTerminalWidth = () => this.size().columns;
++	private readonly getTerminalRows = () => this.size().rows;
+ 
+ 	constructor(config: QuestionnaireBuildConfig) {
+-		this.tui = config.tui;
++		this.requestRender = config.requestRender;
++		this.size = config.size;
+ 		this.theme = config.theme;
+ 		this.questions = config.questions;
+ 		this.itemsByTab = config.itemsByTab;
+@@ -136,16 +125,8 @@ class QuestionnaireBuilder {
+ 		this.collapseKey = config.collapseKey;
+ 
+ 		this.selectTheme = this.makeSelectTheme();
+-		const textEditorTheme = editorTheme(this.theme);
+-		this.notesInput = new Editor(this.tui, textEditorTheme);
+-		this.inlineInput = new Editor(this.tui, textEditorTheme);
+-		// The key router owns confirm/submit semantics; keys reaching these headless
+-		// editors are text-editing only. Without this, a `tui.input.submit` match inside
+-		// Editor.handleInput would run submitValue(), which resets the buffer and
+-		// silently destroys the draft — no onSubmit is wired here, so the text is
+-		// unrecoverable (#156).
+-		this.notesInput.disableSubmit = true;
+-		this.inlineInput.disableSubmit = true;
++		this.notesInput = new QuestionnaireInput(this.getTerminalRows);
++		this.inlineInput = new QuestionnaireInput(this.getTerminalRows);
+ 	}
+ 
+ 	build(): QuestionnaireBuilt {
+@@ -182,7 +163,6 @@ class QuestionnaireBuilder {
+ 		const previewBlock = new PreviewBlockRenderer({
+ 			question,
+ 			theme: this.theme,
+-			markdownTheme: this.markdownTheme,
+ 		});
+ 		const preview = new PreviewPane({
+ 			question,
+@@ -310,14 +290,13 @@ class QuestionnaireBuilder {
+ 		perTabBindings: ReadonlyArray<BoundPerTabBinding>,
+ 	): QuestionnairePropsAdapter {
+ 		return new QuestionnairePropsAdapter({
+-			tui: this.tui,
++			requestRender: this.requestRender,
+ 			questions: this.questions,
+ 			itemsByTab: this.itemsByTab,
+ 			tabsByIndex: tabs,
+ 			inlineInput: this.inlineInput,
+ 			globalBindings,
+ 			perTabBindings,
+-			extraInvalidatables: [this.notesInput],
+ 		});
+ 	}
+ 
+diff --git a/state/external-editor.ts b/state/external-editor.ts
+index b4b4c00..0210e4a 100644
+--- a/state/external-editor.ts
++++ b/state/external-editor.ts
+@@ -1,62 +1,10 @@
+-import { spawn } from "node:child_process";
+-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+-import { tmpdir } from "node:os";
+-import { join } from "node:path";
+-
+-export interface ExternalEditorTui {
+-	stop(): void;
+-	start(): void;
+-	requestRender(force?: boolean): void;
+-}
+-
+-function runEditor(command: string, file: string): Promise<void> {
+-	// Keep the command grammar identical to Pi's built-in external-editor flow. A
+-	// separate shell or argv parser here would make Ctrl+G behave differently.
+-	const [editor, ...args] = command.split(" ");
+-	if (!editor) return Promise.reject(new Error("External editor command is empty"));
+-
+-	return new Promise((resolve, reject) => {
+-		const child = spawn(editor, [...args, file], {
+-			stdio: "inherit",
+-			shell: process.platform === "win32",
+-		});
+-		child.once("error", reject);
+-		child.once("close", (code, signal) => {
+-			if (code === 0) {
+-				resolve();
+-				return;
+-			}
+-			const reason = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+-			reject(new Error(`External editor exited with ${reason}`));
+-		});
+-	});
+-}
+-
+-/**
+- * Edit a custom answer with Pi's configured external-editor command. The TUI lifecycle
+- * and one-trailing-newline normalization intentionally match Pi's main editor flow.
+- */
+-export async function editWithExternalEditor(tui: ExternalEditorTui, command: string, value: string): Promise<string> {
+-	const tempDir = mkdtempSync(join(tmpdir(), "rpiv-ask-user-question-"));
+-	const tempFile = join(tempDir, "answer.md");
+-	let tuiStopped = false;
+-
+-	try {
+-		writeFileSync(tempFile, value, "utf8");
+-		tui.stop();
+-		tuiStopped = true;
+-		process.stdout.write(`Launching external editor: ${command}\nPi will resume when the editor exits.\n`);
+-		await runEditor(command, tempFile);
+-		return readFileSync(tempFile, "utf8").replace(/\r?\n$/, "");
+-	} finally {
+-		try {
+-			rmSync(tempDir, { recursive: true, force: true });
+-		} catch {
+-			// Temp cleanup is best effort; never leave the TUI stopped because it failed.
+-		}
+-		if (tuiStopped) {
+-			tui.start();
+-			tui.requestRender(true);
+-		}
+-	}
++import type { ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
++import { getEditorCommand, openInEditor } from "@oh-my-pi/pi-coding-agent/utils/external-editor";
++
++export async function editWithExternalEditor(ui: ExtensionUiHost, value: string): Promise<string> {
++	const command = getEditorCommand();
++	if (!command) throw new Error("No external editor command is configured");
++	const edited = await ui.suspend(() => openInEditor(command, value, { trimTrailingNewline: false }));
++	if (edited === null) throw new Error("External editor exited unsuccessfully");
++	return edited.replace(/\r?\n$/, "");
+ }
+diff --git a/state/key-router.ts b/state/key-router.ts
+index 54a0491..67dd06c 100644
+--- a/state/key-router.ts
++++ b/state/key-router.ts
+@@ -1,4 +1,4 @@
+-import { Key, matchesKey } from "@earendil-works/pi-tui";
++import type { KeyEvent } from "@oh-my-pi/pi-tui";
+ import type { QuestionAnswer } from "../tool/types.js";
+ import { ROW_INTENT_META } from "./row-intent.js";
+ import type { QuestionnaireRuntime, QuestionnaireState } from "./state.js";
+@@ -15,7 +15,7 @@ const KEYBIND_CLEAR = "tui.editor.deleteToLineStart";
+ const KEYBIND_EXTERNAL_EDITOR = "app.editor.external";
+ 
+ const NOTES_ACTIVATE_KEY = "n";
+-const SPACE_KEY = " ";
++const SPACE_KEY = "space";
+ 
+ export type QuestionnaireAction =
+ 	| { kind: "nav"; nextIndex: number; inputValue: string }
+@@ -31,14 +31,12 @@ export type QuestionnaireAction =
+ 	| { kind: "notes_exit" }
+ 	| { kind: "submit" }
+ 	| { kind: "submit_nav"; nextIndex: 0 | 1 }
+-	| { kind: "notes_forward"; data: string }
++	| { kind: "notes_forward"; key: KeyEvent }
+ 	/** Flip `state.collapsed`. Always available, regardless of inner mode (see top intercept in `routeKey`). */
+ 	| { kind: "toggle_collapsed" }
+ 	| { kind: "ignore" };
+ 
+-export interface QuestionnaireKeybindings {
+-	matches(data: string, name: string): boolean;
+-}
++type QuestionnaireKeybindings = QuestionnaireRuntime["keybindings"];
+ 
+ // Confirm has two semantic sources: `tui.select.confirm` (the select-list default)
+ // and `tui.input.submit` (the user's "send" key). A Slack-style configuration folds
+@@ -46,8 +44,8 @@ export interface QuestionnaireKeybindings {
+ // the newline checks below stay first, so without the submit source every confirm
+ // branch would be shadowed by the collision and no key could confirm (#156). With
+ // pi defaults both names resolve to `enter`, so matching either is equivalent.
+-function isConfirm(kb: QuestionnaireKeybindings, data: string): boolean {
+-	return kb.matches(data, KEYBIND_CONFIRM) || kb.matches(data, KEYBIND_SUBMIT);
++function isConfirm(kb: QuestionnaireKeybindings, key: KeyEvent): boolean {
++	return kb.matches(key, KEYBIND_CONFIRM) || kb.matches(key, KEYBIND_SUBMIT);
+ }
+ 
+ export function wrapTab(index: number, total: number): number {
+@@ -117,16 +115,16 @@ function buildMultiSelected(state: QuestionnaireState, runtime: QuestionnaireRun
+ }
+ 
+ function tabSwitchAction(
+-	data: string,
++	key: KeyEvent,
+ 	state: QuestionnaireState,
+ 	runtime: QuestionnaireRuntime,
+ ): QuestionnaireAction | null {
+ 	if (!runtime.isMulti) return null;
+ 	const total = totalTabs(runtime);
+-	if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
++	if (key.id === "tab" || key.id === "right") {
+ 		return { kind: "tab_switch", nextTab: wrapTab(state.currentTab + 1, total) };
+ 	}
+-	if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.left)) {
++	if (key.id === "shift+tab" || key.id === "left") {
+ 		return { kind: "tab_switch", nextTab: wrapTab(state.currentTab - 1, total) };
+ 	}
+ 	return null;
+@@ -153,59 +151,59 @@ function prevNavOnUp(state: QuestionnaireState, runtime: QuestionnaireRuntime):
+ // Collapsed-mode lockout: while collapsed, swallow every keystroke except cancel so
+ // the user can read the now-uncovered transcript without accidentally mutating
+ // answers or notes. The collapse toggle itself is already handled above.
+-function routeCollapsed(kb: QuestionnaireKeybindings, data: string): QuestionnaireAction {
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
++function routeCollapsed(kb: QuestionnaireKeybindings, key: KeyEvent): QuestionnaireAction {
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "cancel" };
+ 	return { kind: "ignore" };
+ }
+ 
+-function routeNotesMode(kb: QuestionnaireKeybindings, data: string): QuestionnaireAction {
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "notes_exit" };
+-	if (kb.matches(data, KEYBIND_NEW_LINE)) return { kind: "notes_forward", data };
+-	if (isConfirm(kb, data)) return { kind: "notes_exit" };
+-	return { kind: "notes_forward", data };
++function routeNotesMode(kb: QuestionnaireKeybindings, key: KeyEvent): QuestionnaireAction {
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "notes_exit" };
++	if (kb.matches(key, KEYBIND_NEW_LINE)) return { kind: "notes_forward", key };
++	if (isConfirm(kb, key)) return { kind: "notes_exit" };
++	return { kind: "notes_forward", key };
+ }
+ 
+ function routeInputMode(
+ 	kb: QuestionnaireKeybindings,
+-	data: string,
++	key: KeyEvent,
+ 	state: QuestionnaireState,
+ 	runtime: QuestionnaireRuntime,
+ ): QuestionnaireAction {
+ 	// Newline takes precedence over confirmation if a user configuration binds
+ 	// the same physical key to both semantic actions.
+-	if (kb.matches(data, KEYBIND_NEW_LINE)) return { kind: "ignore" };
+-	if (isConfirm(kb, data)) {
++	if (kb.matches(key, KEYBIND_NEW_LINE)) return { kind: "ignore" };
++	if (isConfirm(kb, key)) {
+ 		const answer = buildSingleSelectAnswer(state, runtime);
+ 		if (!answer) return { kind: "ignore" };
+ 		return { kind: "confirm", answer, autoAdvanceTab: computeAutoAdvanceTab(state, runtime) };
+ 	}
+ 	// Treat Pi's Ctrl+U line-kill binding as an explicit whole-draft clear,
+ 	// independent of the current cursor position.
+-	if (kb.matches(data, KEYBIND_CLEAR)) return { kind: "input_clear" };
+-	if (kb.matches(data, KEYBIND_EXTERNAL_EDITOR)) return { kind: "input_edit", value: runtime.inputBuffer };
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
+-	if (kb.matches(data, KEYBIND_EDITOR_UP) && runtime.canMoveInputUp) return { kind: "ignore" };
+-	if (kb.matches(data, KEYBIND_EDITOR_DOWN) && runtime.canMoveInputDown) return { kind: "ignore" };
+-	if (kb.matches(data, KEYBIND_UP)) return prevNavOnUp(state, runtime);
+-	if (kb.matches(data, KEYBIND_DOWN)) return nextNavOnDown(state, runtime);
++	if (kb.matches(key, KEYBIND_CLEAR)) return { kind: "input_clear" };
++	if (kb.matches(key, KEYBIND_EXTERNAL_EDITOR)) return { kind: "input_edit", value: runtime.inputBuffer };
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "cancel" };
++	if (kb.matches(key, KEYBIND_EDITOR_UP) && runtime.canMoveInputUp) return { kind: "ignore" };
++	if (kb.matches(key, KEYBIND_EDITOR_DOWN) && runtime.canMoveInputDown) return { kind: "ignore" };
++	if (kb.matches(key, KEYBIND_UP)) return prevNavOnUp(state, runtime);
++	if (kb.matches(key, KEYBIND_DOWN)) return nextNavOnDown(state, runtime);
+ 	return { kind: "ignore" };
+ }
+ 
+ function routeSubmitTab(
+ 	kb: QuestionnaireKeybindings,
+-	data: string,
++	key: KeyEvent,
+ 	state: QuestionnaireState,
+ 	runtime: QuestionnaireRuntime,
+ ): QuestionnaireAction {
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
+-	const tab = tabSwitchAction(data, state, runtime);
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "cancel" };
++	const tab = tabSwitchAction(key, state, runtime);
+ 	if (tab) return tab;
+-	if (kb.matches(data, KEYBIND_UP) || kb.matches(data, KEYBIND_DOWN)) {
+-		const delta = kb.matches(data, KEYBIND_DOWN) ? 1 : -1;
++	if (kb.matches(key, KEYBIND_UP) || kb.matches(key, KEYBIND_DOWN)) {
++		const delta = kb.matches(key, KEYBIND_DOWN) ? 1 : -1;
+ 		const next = wrapTab(state.submitChoiceIndex + delta, 2);
+ 		return { kind: "submit_nav", nextIndex: (next === 1 ? 1 : 0) as 0 | 1 };
+ 	}
+-	if (isConfirm(kb, data)) {
++	if (isConfirm(kb, key)) {
+ 		// D1 (revised): Submit always submits; Cancel always cancels. The warning header
+ 		// is informational only — `allAnswered(state)` no longer gates submission. Partial
+ 		// answers flow through `orderedAnswers()` in the host.
+@@ -218,7 +216,7 @@ function routeSubmitTab(
+ 	// it (cancel, tab switch, submit-nav, confirm): a literal `n` byte matches none of them
+ 	// under default bindings, and a user who deliberately binds one of those actions to
+ 	// `n` keeps that mapping because the earlier branch still wins (Enter still submits).
+-	if (data === NOTES_ACTIVATE_KEY) {
++	if (key.id === NOTES_ACTIVATE_KEY) {
+ 		return { kind: "notes_enter" };
+ 	}
+ 	return { kind: "ignore" };
+@@ -226,7 +224,7 @@ function routeSubmitTab(
+ 
+ function routeMultiSelectTab(
+ 	kb: QuestionnaireKeybindings,
+-	data: string,
++	key: KeyEvent,
+ 	state: QuestionnaireState,
+ 	runtime: QuestionnaireRuntime,
+ ): QuestionnaireAction {
+@@ -235,12 +233,12 @@ function routeMultiSelectTab(
+ 	// Space toggles the focused row's checkbox. Suppressed on rows whose META declares
+ 	// `blocksMultiToggle` (the Next sentinel) or `activatesInputMode` (the "Type
+ 	// something." row — it is an inline input, not a checkable option).
+-	if (data === SPACE_KEY) {
++	if (key.id === SPACE_KEY) {
+ 		if (focusedMeta?.blocksMultiToggle) return { kind: "ignore" };
+ 		if (focusedMeta?.activatesInputMode) return { kind: "ignore" };
+ 		return { kind: "toggle", index: state.optionIndex };
+ 	}
+-	if (isConfirm(kb, data)) {
++	if (isConfirm(kb, key)) {
+ 		// Enter on the "Type something." row is handled by the inputMode block above
+ 		// (→ confirm kind:"custom"). Defensive: never enter the toggle/multi_confirm
+ 		// path for an inputMode-activating row.
+@@ -260,68 +258,36 @@ function routeMultiSelectTab(
+ 			autoAdvanceTab: computeAutoAdvanceTab(state, runtime),
+ 		};
+ 	}
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "cancel" };
+ 	return { kind: "ignore" };
+ }
+ 
+ function routeSingleSelectTab(
+ 	kb: QuestionnaireKeybindings,
+-	data: string,
++	key: KeyEvent,
+ 	state: QuestionnaireState,
+ 	runtime: QuestionnaireRuntime,
+ ): QuestionnaireAction {
+-	if (isConfirm(kb, data)) {
++	if (isConfirm(kb, key)) {
+ 		const answer = buildSingleSelectAnswer(state, runtime);
+ 		if (!answer) return { kind: "ignore" };
+ 		return { kind: "confirm", answer, autoAdvanceTab: computeAutoAdvanceTab(state, runtime) };
+ 	}
+-	if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
++	if (kb.matches(key, KEYBIND_CANCEL)) return { kind: "cancel" };
+ 	return { kind: "ignore" };
+ }
+ 
+-export function routeKey(data: string, state: QuestionnaireState, runtime: QuestionnaireRuntime): QuestionnaireAction {
++export function routeKey(key: KeyEvent, state: QuestionnaireState, runtime: QuestionnaireRuntime): QuestionnaireAction {
+ 	const kb = runtime.keybindings;
+-
+-	// Collapse/expand toggle is a UI-level affordance — intercepted at the top so it
+-	// works from every inner state (notes, inputMode, submit tab, multi-select)
+-	// without reaching any branch that would otherwise consume the keystroke. The
+-	// questionnaire overlay is fully hidden via `OverlayHandle.setHidden(true)` while
+-	// collapsed; pi-tui's overlay stack updates accordingly, so overlay-aware consumers
+-	// (e.g. `pi-station`) see no visible modal and chat scroll resumes. The toggle key is
+-	// also captured at the raw terminal level via `ctx.ui.onTerminalInput` so it still
+-	// routes here when the overlay is hidden (pi-tui does not deliver input to a hidden
+-	// overlay's `component.handleInput`).
+-	//
+-	// The default `ctrl+]` is free in every mainstream macOS terminal (Terminal.app,
+-	// iTerm2, Warp), every multiplexer (tmux, zellij, screen — none use it as a prefix),
+-	// and the legacy telnet/ssh escape role doesn't apply because our overlay runs
+-	// in-process. It is, however, awkward on keyboard layouts where `]` is on the
+-	// shifted layer (Latin American `es-AR`/`es-MX` require `Ctrl+Shift+}` for `Ctrl+]`)
+-	// — use the `collapseKey` config field to override.
+-	// Treat a missing/non-string key as disabled. This can occur at runtime when
+-	// a long-lived Pi process retains an older outer module while a package update
+-	// replaces the lazily imported QuestionnaireSession graph on disk. Passing
+-	// undefined into matchesKey reaches parseKeyId().toLowerCase() and crashes the
+-	// entire host process, so keep the runtime boundary defensive even though the
+-	// TypeScript contract requires a string. The "off" literal is deliberate:
+-	// importing COLLAPSE_KEY_OFF would pull ../config.js (and its rpiv-config
+-	// loader graph) into this pure module for a string that cannot change.
+-	if (
+-		typeof runtime.collapseKey === "string" &&
+-		runtime.collapseKey !== "off" &&
+-		matchesKey(data, runtime.collapseKey as Parameters<typeof matchesKey>[1])
+-	) {
+-		return { kind: "toggle_collapsed" };
+-	}
+-
+-	if (state.collapsed) return routeCollapsed(kb, data);
+-	if (state.notesVisible) return routeNotesMode(kb, data);
+-	if (state.inputMode) return routeInputMode(kb, data, state, runtime);
++	if (key.id === runtime.collapseKey) return { kind: "toggle_collapsed" };
++	if (state.collapsed) return routeCollapsed(kb, key);
++	if (state.notesVisible) return routeNotesMode(kb, key);
++	if (state.inputMode) return routeInputMode(kb, key, state, runtime);
+ 	if (runtime.isMulti && state.currentTab === runtime.questions.length) {
+-		return routeSubmitTab(kb, data, state, runtime);
++		return routeSubmitTab(kb, key, state, runtime);
+ 	}
+ 
+-	const tab = tabSwitchAction(data, state, runtime);
++	const tab = tabSwitchAction(key, state, runtime);
+ 	if (tab) return tab;
+ 
+ 	const q = runtime.questions[state.currentTab];
+@@ -337,17 +303,17 @@ export function routeKey(data: string, state: QuestionnaireState, runtime: Quest
+ 	// "Type something.") is irrelevant: the gate sits ABOVE the multi-select
+ 	// toggle block and the Next sentinel never activates inputMode, so `n` is
+ 	// neither swallowed earlier nor blocked by `blocksMultiToggle`.
+-	if (data === NOTES_ACTIVATE_KEY) {
++	if (key.id === NOTES_ACTIVATE_KEY) {
+ 		return { kind: "notes_enter" };
+ 	}
+ 
+-	if (kb.matches(data, KEYBIND_UP)) {
++	if (kb.matches(key, KEYBIND_UP)) {
+ 		return prevNavOnUp(state, runtime);
+ 	}
+-	if (kb.matches(data, KEYBIND_DOWN)) {
++	if (kb.matches(key, KEYBIND_DOWN)) {
+ 		return nextNavOnDown(state, runtime);
+ 	}
+ 
+-	if (q.multiSelect) return routeMultiSelectTab(kb, data, state, runtime);
+-	return routeSingleSelectTab(kb, data, state, runtime);
++	if (q.multiSelect) return routeMultiSelectTab(kb, key, state, runtime);
++	return routeSingleSelectTab(kb, key, state, runtime);
+ }
+diff --git a/state/questionnaire-input.ts b/state/questionnaire-input.ts
+new file mode 100644
+index 0000000..24afa7e
+--- /dev/null
++++ b/state/questionnaire-input.ts
+@@ -0,0 +1,63 @@
++import { type KeyEvent, type PasteEvent, signal, type TextEdit, UiNode } from "@oh-my-pi/pi-tui";
++import { widgetContext } from "@oh-my-pi/pi-tui/term/widgets";
++import { fieldWidget } from "@oh-my-pi/pi-tui/term/widgets/editor";
++
++const UNDO_LIMIT = 100;
++
++/** A draft whose keys and pastes use OMP's editor widget, while the questionnaire lays out the rows. */
++export class QuestionnaireInput {
++	private readonly draft = signal({ text: "", cursor: 0 });
++	private readonly undo: Array<{ text: string; cursor: number }> = [];
++	private readonly node = new UiNode("editor", {
++		text: () => this.draft().text,
++		cursor: () => this.draft().cursor,
++		onEdit: (edit: TextEdit) => this.apply(edit),
++		onUndo: () => {
++			const previous = this.undo.pop();
++			if (previous) this.draft.set(previous);
++		},
++	});
++	private readonly context;
++
++	constructor(terminalRows: () => number) {
++		this.context = widgetContext([this.node], {
++			// The unmounted editor only receives keys and pastes; its canvas owns focus.
++			focus: () => undefined,
++			get pageRows() { return terminalRows(); },
++		});
++	}
++
++	get text(): string {
++		return this.draft.peek().text;
++	}
++
++	get cursor(): number {
++		return this.draft.peek().cursor;
++	}
++
++	setText(text: string): void {
++		const normalized = text.replace(/\r\n?/g, "\n");
++		this.undo.length = 0;
++		this.node.fieldSelection!.anchor = null;
++		this.draft.set({ text: normalized, cursor: normalized.length });
++	}
++
++	handleKey(key: KeyEvent): boolean {
++		return fieldWidget.key!(this.node, key, this.context);
++	}
++
++	handlePaste(paste: PasteEvent): boolean {
++		return fieldWidget.paste!(this.node, paste, this.context);
++	}
++
++	private apply(edit: TextEdit): void {
++		const previous = this.draft.peek();
++		if (edit.len !== previous.text.length) return;
++		const text = previous.text.slice(0, edit.from) + edit.text + previous.text.slice(edit.to);
++		if (text !== previous.text) {
++			if (this.undo.length === UNDO_LIMIT) this.undo.shift();
++			this.undo.push(previous);
++		}
++		this.draft.set({ text, cursor: edit.cursor });
++	}
++}
+diff --git a/state/questionnaire-session.ts b/state/questionnaire-session.ts
+index 6476a57..1d7142e 100644
+--- a/state/questionnaire-session.ts
++++ b/state/questionnaire-session.ts
+@@ -1,41 +1,32 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import type { Editor, OverlayHandle, TUI } from "@earendil-works/pi-tui";
++import type { ExtensionTheme, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
++import { canonicalKeyId } from "@oh-my-pi/pi-coding-agent/config/keybindings/key-id";
++import { type KeyEvent, type PasteEvent, signal, UiNode } from "@oh-my-pi/pi-tui";
++import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
++import { truncate } from "@oh-my-pi/pi-tui/text/width";
+ import { COLLAPSE_KEY_OFF, formatKeySpecForDisplay } from "../config.js";
+ import type { QuestionData, QuestionnaireResult, QuestionParams } from "../tool/types.js";
+ import type { WrappingSelectItem } from "../view/components/wrapping-select.js";
+-import { COLLAPSED_HINT_TEMPLATE, HINT_PART_CANCEL, KEY_PLACEHOLDER } from "../view/dialog-builder.js";
++import { COLLAPSED_HINT_TEMPLATE, KEY_PLACEHOLDER } from "../view/dialog-builder.js";
+ import type { QuestionnairePropsAdapter } from "../view/props-adapter.js";
+ import { buildQuestionnaire, type QuestionnaireBuilt } from "./build-questionnaire.js";
++import { editWithExternalEditor } from "./external-editor.js";
+ import { t } from "./i18n-bridge.js";
+ import { type QuestionnaireAction, routeKey } from "./key-router.js";
++import type { QuestionnaireInput } from "./questionnaire-input.js";
+ import type { QuestionnaireRuntime, QuestionnaireState } from "./state.js";
+ import { type ApplyContext, type Effect, reduce } from "./state-reducer.js";
+ 
+ export interface QuestionnaireSessionConfig {
+-	tui: TUI;
+-	theme: Theme;
++	ui: ExtensionUiHost;
++	theme: ExtensionTheme;
+ 	params: QuestionParams;
+ 	itemsByTab: WrappingSelectItem[][];
+ 	done: (result: QuestionnaireResult) => void;
+ 	keybindings: QuestionnaireRuntime["keybindings"];
+-	/** Opens Pi's configured external editor. Resolve `undefined` on a reported launch failure. */
+-	editInput: (value: string) => Promise<string | undefined>;
++	notifyEditorError: (message: string) => void;
+ 	/** Key spec for the collapse/expand shortcut, e.g. `"ctrl+]"` or `"alt+o"`. */
+ 	collapseKey: string;
+-	/**
+-	 * True iff `execute()` registered the raw `ctx.ui.onTerminalInput` listener — the only
+-	 * path that can reach a hidden overlay. Gates the `set_overlay_hidden` effect: a host
+-	 * that delivers an `OverlayHandle` but no raw terminal input must fall back to the
+-	 * visible one-line collapsed row (which keeps focus and input routing), or collapsing
+-	 * would hide the overlay into a state nothing can reopen.
+-	 */
+-	canReopenWhileHidden: boolean;
+-}
+-
+-export interface QuestionnaireSessionComponent {
+-	render(width: number): string[];
+-	invalidate(): void;
+-	handleInput(data: string): void;
++	onCollapsed: (session: QuestionnaireSession, collapsed: boolean) => void;
+ }
+ 
+ function initialState(): QuestionnaireState {
+@@ -67,91 +58,99 @@ export class QuestionnaireSession {
+ 	private readonly isMulti: boolean;
+ 	private readonly itemsByTab: WrappingSelectItem[][];
+ 
+-	private readonly notesInput: Editor;
+-	private readonly inlineInput: Editor;
++	private readonly notesInput: QuestionnaireInput;
++	private readonly inlineInput: QuestionnaireInput;
+ 	private readonly viewAdapter: QuestionnairePropsAdapter;
+ 	private readonly keybindings: QuestionnaireRuntime["keybindings"];
+-	private readonly editInput: QuestionnaireSessionConfig["editInput"];
+-	private readonly collapseKey: string;
+-	private readonly canReopenWhileHidden: boolean;
++	private readonly notifyEditorError: QuestionnaireSessionConfig["notifyEditorError"];
++	private readonly collapseKey: string | undefined;
++	private readonly collapseKeyDisplay: string;
++	private readonly onCollapsed: QuestionnaireSessionConfig["onCollapsed"];
+ 	private inputEditorOpen = false;
+ 
+-	/**
+-	 * Overlay handle captured by `ctx.ui.custom`'s `onHandle` callback. Lets the session
+-	 * call `setHidden(true/false)` so pi-tui's overlay stack reflects the collapsed state
+-	 * and overlay-aware consumers (e.g. `pi-station`) can resume normal behaviour.
+-	 */
+-	private overlayHandle: OverlayHandle | undefined;
+-
+-	private readonly tui: QuestionnaireSessionConfig["tui"];
++	private readonly theme: ExtensionTheme;
++	private readonly built: QuestionnaireBuilt;
++	private readonly revision = signal(0);
++	private ui: ExtensionUiHost;
+ 	private readonly done: QuestionnaireSessionConfig["done"];
+-	readonly component: QuestionnaireSessionComponent;
+ 
+ 	constructor(config: QuestionnaireSessionConfig) {
+-		this.tui = config.tui;
++		this.ui = config.ui;
++		this.theme = config.theme;
+ 		this.done = config.done;
+ 		this.questions = config.params.questions;
+ 		this.isMulti = this.questions.length > 1;
+ 		this.itemsByTab = config.itemsByTab;
+ 		this.keybindings = config.keybindings;
+-		this.editInput = config.editInput;
+-		this.collapseKey = config.collapseKey;
+-		this.canReopenWhileHidden = config.canReopenWhileHidden;
+-
+-		const built = buildQuestionnaire({
+-			tui: this.tui,
++		this.notifyEditorError = config.notifyEditorError;
++		this.collapseKey = config.collapseKey === COLLAPSE_KEY_OFF ? undefined : canonicalKeyId(config.collapseKey);
++		this.collapseKeyDisplay = formatKeySpecForDisplay(config.collapseKey);
++		this.onCollapsed = config.onCollapsed;
++
++		this.built = buildQuestionnaire({
++			requestRender: () => this.revision.set(this.revision.peek() + 1),
++			size: () => this.ui.size(),
+ 			theme: config.theme,
+ 			questions: this.questions,
+ 			itemsByTab: this.itemsByTab,
+ 			isMulti: this.isMulti,
+ 			initialState: this.state,
+ 			getCurrentTab: () => this.state.currentTab,
+-			collapseKey: this.collapseKey,
++			collapseKey: config.collapseKey,
+ 		});
+ 
+-		this.notesInput = built.notesInput;
+-		this.inlineInput = built.inlineInput;
+-		this.viewAdapter = built.adapter;
+-
+-		this.component = this.assembleComponent(built, config.theme);
++		this.notesInput = this.built.notesInput;
++		this.inlineInput = this.built.inlineInput;
++		this.viewAdapter = this.built.adapter;
+ 		this.viewAdapter.apply(this.state);
+ 	}
+ 
+-	private assembleComponent(built: QuestionnaireBuilt, theme: Theme): QuestionnaireSessionComponent {
+-		const collapsedRender = this.buildCollapsedRender(theme);
+-		return {
+-			render: (width) => (this.state.collapsed ? collapsedRender(width) : built.render(width)),
+-			invalidate: built.invalidate,
+-			handleInput: (data) => this.dispatch(data),
+-		};
++	mount(ui: ExtensionUiHost): UiNode<"canvas"> {
++		this.ui = ui;
++		this.built.invalidate();
++		return new UiNode("canvas", {
++			paint: (width: number) => {
++				this.revision();
++				return this.state.collapsed ? this.renderCollapsed(width) : this.built.render(width);
++			},
++			onKey: (key: KeyEvent) => {
++				this.dispatch(key);
++				return key.kind !== "release";
++			},
++			onPaste: (paste: PasteEvent) => {
++				if (this.inputEditorOpen || this.state.collapsed) return true;
++				if (this.state.notesVisible && this.notesInput.handlePaste(paste)) {
++					this.state = this.mirrorNotesDraft(this.state);
++					this.viewAdapter.apply(this.state);
++				} else if (this.state.inputMode && this.inlineInput.handlePaste(paste)) {
++					this.viewAdapter.apply(this.state);
++				}
++				return true;
++			},
++		});
+ 	}
+ 
+-	/**
+-	 * Collapsed render: a single dim row at the bottom of the overlay. pi-tui sizes
+-	 * the overlay to `min(lines.length, maxHeight)`, so returning one line shrinks
+-	 * the bottom-anchored overlay from full-height to one row and the transcript
+-	 * behind it becomes readable (#47). The overlay stays focused and in the
+-	 * stack, so the collapse key still routes here to expand. `t` stays inside the
+-	 * closure (live locale updates); the key display is static per session.
+-	 *
+-	 * With collapseKey "off" the router and raw listener never toggle `collapsed`,
+-	 * but `toggleCollapsedExternal()` is a public ungated entry — fall back to the
+-	 * cancel-only line rather than rendering a literal "Off to expand".
+-	 */
+-	private buildCollapsedRender(theme: Theme): (width: number) => string[] {
+-		const collapseKeyDisplay = formatKeySpecForDisplay(this.collapseKey);
+-		const collapsedHintLine = (): string =>
+-			this.collapseKey === COLLAPSE_KEY_OFF
+-				? t("hint.cancel", HINT_PART_CANCEL)
+-				: t("hint.expand_line", COLLAPSED_HINT_TEMPLATE).replace(KEY_PLACEHOLDER, collapseKeyDisplay);
+-		return (_width: number): string[] => [theme.fg("dim", ` ${collapsedHintLine()} `)];
++	renderCollapsed(width: number): string[] {
++		const hint = t("hint.expand_line", COLLAPSED_HINT_TEMPLATE).replace(KEY_PLACEHOLDER, this.collapseKeyDisplay);
++		return [this.theme.fg("dim", truncate(` ${hint} `, width))];
+ 	}
+ 
+-	dispatch(data: string): void {
+-		if (this.inputEditorOpen) return;
+-		const action = routeKey(data, this.state, this.runtime());
++	handleCollapsedInput(data: string): boolean {
++		const key = decodeKey(data, {});
++		if (!key || (key.id !== this.collapseKey && !this.keybindings.matches(key, "tui.select.cancel"))) return false;
++		if (this.state.collapsed) this.dispatch(key);
++		return true;
++	}
++
++	private dispatch(key: KeyEvent): void {
++		if (this.inputEditorOpen || key.kind === "release" || (key.id === this.collapseKey && key.kind !== "press")) {
++			return;
++		}
++		const action = routeKey(key, this.state, this.runtime());
+ 		if (action.kind === "ignore") {
+-			this.handleIgnoreInline(data);
++			if (!this.state.collapsed && this.state.inputMode && this.inlineInput.handleKey(key)) {
++				this.viewAdapter.apply(this.state);
++			}
+ 			return;
+ 		}
+ 		this.commit(action);
+@@ -166,9 +165,7 @@ export class QuestionnaireSession {
+ 	}
+ 
+ 	private mirrorNotesDraft(s: QuestionnaireState): QuestionnaireState {
+-		// Drafts restore through Editor.setText, which clears the backing paste map —
+-		// read expanded so stored drafts never orphan a paste marker.
+-		const draft = this.notesInput.getExpandedText?.() ?? this.notesInput.getText();
++		const draft = this.notesInput.text;
+ 		return s.notesDraft === draft ? s : { ...s, notesDraft: draft };
+ 	}
+ 
+@@ -186,19 +183,11 @@ export class QuestionnaireSession {
+ 			case "set_notes_value":
+ 				this.notesInput.setText(effect.value);
+ 				return;
+-			case "set_notes_focused":
+-				this.notesInput.focused = effect.focused;
+-				return;
+ 			case "forward_notes_keystroke":
+-				this.notesInput.handleInput(effect.data);
++				this.notesInput.handleKey(effect.key);
+ 				return;
+-			case "set_overlay_hidden":
+-				// No-op until `setOverlayHandle` has been called (the handle arrives via
+-				// `ctx.ui.custom`'s `onHandle` right after the overlay is shown), and
+-				// suppressed entirely when no raw terminal listener exists — hiding would
+-				// then be irreversible (pi-tui routes no input to a hidden overlay), so the
+-				// visible one-line collapsed row serves as the fallback rendering instead.
+-				if (this.canReopenWhileHidden) this.overlayHandle?.setHidden(effect.hidden);
++			case "collapse_changed":
++				this.onCollapsed(this, effect.collapsed);
+ 				return;
+ 			case "done":
+ 				this.done(effect.result);
+@@ -206,42 +195,31 @@ export class QuestionnaireSession {
+ 		}
+ 	}
+ 
+-	/** Opens Pi's configured external editor; on success commits the replacement buffer, on reported failure retains the draft. */
++	/** Replace the draft on editor success and retain it on launch failure. */
+ 	private openInputEditorAsync(value: string): void {
+ 		if (this.inputEditorOpen) return;
+ 		this.inputEditorOpen = true;
+-		void this.editInput(value).then(
++		void editWithExternalEditor(this.ui, value).then(
+ 			(edited) => {
+ 				this.inputEditorOpen = false;
+-				if (edited !== undefined) this.commit({ kind: "input_replace", value: edited });
++				this.commit({ kind: "input_replace", value: edited });
+ 			},
+-			() => {
+-				// The host callback reports launch errors; retain the draft and restore input handling.
++			(error: unknown) => {
+ 				this.inputEditorOpen = false;
++				const message = error instanceof Error ? error.message : String(error);
++				this.notifyEditorError(`${t("editor.failed", "External editor failed")}: ${message}`);
+ 			},
+ 		);
+ 	}
+ 
+-	/**
+-	 * Per-keystroke `ignore` fast path: delegates text editing to Pi's headless
+-	 * multiline `Editor`, including paste, undo, cursor movement, and configured
+-	 * `tui.input.newLine` handling. `viewAdapter.apply` then projects its public
+-	 * text/cursor state without a reducer round-trip.
+-	 */
+-	private handleIgnoreInline(data: string): void {
+-		if (!this.state.inputMode) return;
+-		this.inlineInput.handleInput(data);
+-		this.viewAdapter.apply(this.state);
+-	}
+ 
+ 	private runtime(): QuestionnaireRuntime {
+-		const cursor = this.inlineInput.getCursor();
+-		const lastLine = this.inlineInput.getLines().length - 1;
++		const { text, cursor } = this.inlineInput;
+ 		return {
+ 			keybindings: this.keybindings,
+-			inputBuffer: this.inlineInput.getExpandedText?.() ?? this.inlineInput.getText(),
+-			canMoveInputUp: cursor.line > 0,
+-			canMoveInputDown: cursor.line < lastLine,
++			inputBuffer: text,
++			canMoveInputUp: cursor > 0 && text.lastIndexOf("\n", cursor - 1) !== -1,
++			canMoveInputDown: text.indexOf("\n", cursor) !== -1,
+ 			questions: this.questions,
+ 			isMulti: this.isMulti,
+ 			currentItem: this.currentItem(),
+@@ -261,25 +239,4 @@ export class QuestionnaireSession {
+ 		const arr = this.itemsByTab[this.state.currentTab] ?? [];
+ 		return this.state.optionIndex < arr.length ? arr[this.state.optionIndex] : undefined;
+ 	}
+-
+-	/**
+-	 * Setter for the overlay handle, called by `ctx.ui.custom`'s `onHandle` callback once
+-	 * the TUI has created the overlay. Until this is called, `set_overlay_hidden` effects
+-	 * are no-ops — the session still tracks `state.collapsed` for the view layer.
+-	 */
+-	setOverlayHandle(handle: OverlayHandle): void {
+-		this.overlayHandle = handle;
+-	}
+-
+-	/**
+-	 * Public toggle used by the raw terminal input listener registered in `execute()`.
+-	 * pi-tui does not route input to a hidden overlay's `component.handleInput`, so the
+-	 * raw listener (which fires for terminal data regardless of overlay visibility)
+-	 * reaches the session through this method instead of the dispatch path. Routed
+-	 * through `commit` so the transition stays in the reducer and the overlay hide
+-	 * happens via the `set_overlay_hidden` effect like every other side effect.
+-	 */
+-	toggleCollapsedExternal(): void {
+-		if (!this.inputEditorOpen) this.commit({ kind: "toggle_collapsed" });
+-	}
+ }
+diff --git a/state/state-reducer.ts b/state/state-reducer.ts
+index a109832..dab4b1d 100644
+--- a/state/state-reducer.ts
++++ b/state/state-reducer.ts
+@@ -1,3 +1,4 @@
++import type { KeyEvent } from "@oh-my-pi/pi-tui";
+ import type { QuestionAnswer, QuestionData, QuestionnaireResult } from "../tool/types.js";
+ import type { WrappingSelectItem } from "../view/components/wrapping-select.js";
+ import type { QuestionnaireAction } from "./key-router.js";
+@@ -21,16 +22,8 @@ export type Effect =
+ 	| { kind: "clear_input_buffer" }
+ 	| { kind: "open_input_editor"; value: string }
+ 	| { kind: "set_notes_value"; value: string }
+-	| { kind: "set_notes_focused"; focused: boolean }
+-	| { kind: "forward_notes_keystroke"; data: string }
+-	/**
+-	 * Tell the session to hide or show its underlying overlay. Emitted by the
+-	 * `toggle_collapsed` action so the runtime can call `OverlayHandle.setHidden(...)`,
+-	 * which lets other overlay-aware consumers (e.g. `pi-station`) see the questionnaire
+-	 * as truly hidden and resume normal chat scroll while the user reads the transcript
+-	 * behind the modal.
+-	 */
+-	| { kind: "set_overlay_hidden"; hidden: boolean }
++	| { kind: "forward_notes_keystroke"; key: KeyEvent }
++	| { kind: "collapse_changed"; collapsed: boolean }
+ 	| { kind: "done"; result: QuestionnaireResult };
+ 
+ export interface ApplyResult {
+@@ -131,7 +124,6 @@ function switchTabResult(state: QuestionnaireState, nextTab: number, ctx: ApplyC
+ 	return {
+ 		state: transitioned,
+ 		effects: [
+-			{ kind: "set_notes_focused", focused: false },
+ 			{ kind: "set_notes_value", value: notesValue },
+ 			{ kind: "set_input_buffer", value: customDraftValueFor(state, nextTab) },
+ 		],
+@@ -259,10 +251,7 @@ const notesEnterHandler: Handler<"notes_enter"> = (state, _action, _ctx) => {
+ 	const value = notesValueFor(state, state.currentTab);
+ 	return {
+ 		state: { ...state, notesVisible: true, notesDraft: value },
+-		effects: [
+-			{ kind: "set_notes_value", value },
+-			{ kind: "set_notes_focused", focused: true },
+-		],
++		effects: [{ kind: "set_notes_value", value }],
+ 	};
+ };
+ 
+@@ -285,7 +274,7 @@ const notesExitHandler: Handler<"notes_exit"> = (state, _action, _ctx) => {
+ 	}
+ 	return {
+ 		state: { ...state, notesByTab: notes, answers, notesVisible: false },
+-		effects: [{ kind: "set_notes_focused", focused: false }],
++		effects: [],
+ 	};
+ };
+ 
+@@ -297,11 +286,11 @@ const submitNavHandler: Handler<"submit_nav"> = (s, a, _c) => ({
+ });
+ const notesForwardHandler: Handler<"notes_forward"> = (s, a, _c) => ({
+ 	state: s,
+-	effects: [{ kind: "forward_notes_keystroke", data: a.data }],
++	effects: [{ kind: "forward_notes_keystroke", key: a.key }],
+ });
+ const toggleCollapsedHandler: Handler<"toggle_collapsed"> = (s, _a, _c) => ({
+ 	state: { ...s, collapsed: !s.collapsed },
+-	effects: [{ kind: "set_overlay_hidden", hidden: !s.collapsed }],
++	effects: [{ kind: "collapse_changed", collapsed: !s.collapsed }],
+ });
+ const ignoreHandler: Handler<"ignore"> = (s, _a, _c) => ({ state: s, effects: [] });
+ 
+@@ -333,7 +322,7 @@ const HANDLERS: { [K in QuestionnaireAction["kind"]]: Handler<K> } = {
+ /**
+  * Pure reducer: (state, action, ctx) → (state, Effect[]). Mirrors `rpiv-todo`'s `applyTaskMutation`.
+  * Delegates to `HANDLERS` — per-kind handlers above are pure, named, and individually testable.
+- * `ignore` is also handled outside the reducer by `handleIgnoreInline` in the runtime fast path.
++ * `ignore` is handled outside the reducer by the session's inline editor path.
+  */
+ export function reduce(state: QuestionnaireState, action: QuestionnaireAction, ctx: ApplyContext): ApplyResult {
+ 	const handler = HANDLERS[action.kind] as Handler<typeof action.kind>;
+diff --git a/state/state.ts b/state/state.ts
+index 694140f..da3992b 100644
+--- a/state/state.ts
++++ b/state/state.ts
+@@ -1,3 +1,4 @@
++import type { KeybindingsManager } from "@oh-my-pi/pi-coding-agent";
+ import type { QuestionAnswer, QuestionData } from "../tool/types.js";
+ import type { WrappingSelectItem } from "../view/components/wrapping-select.js";
+ 
+@@ -24,22 +25,7 @@ export interface QuestionnaireState {
+ 	submitChoiceIndex: number;
+ 	/** Canonical mirror of the in-flight notes editor; runtime mirrors after `forward_notes_keystroke`. */
+ 	notesDraft: string;
+-	/**
+-	 * Collapsed mode: the questionnaire gets out of the way so the agent transcript behind
+-	 * the bottom-anchored overlay becomes readable. Toggled by the configured collapse key
+-	 * from any state; while true, every keystroke except cancel is swallowed (see
+-	 * `routeKey`). Two renderings, chosen by host capability:
+-	 *
+-	 * - Hosts with an `OverlayHandle` AND a raw `onTerminalInput` listener (real pi-tui):
+-	 *   the `set_overlay_hidden` effect fully hides the overlay; the raw listener registered
+-	 *   in `execute()` reopens it, because pi-tui routes no input to a hidden overlay.
+-	 * - Hosts without the raw listener (or without a handle): the overlay stays visible and
+-	 *   shrinks to a single hint row. The row keeps focus and input routing, so the same key
+-	 *   expands it and Esc cancels, and the expand key never falls through to an underlying
+-	 *   overlay (e.g. `/btw`). The session gates `set_overlay_hidden` on the listener's
+-	 *   existence (`canReopenWhileHidden`) so a handle-bearing host without raw input can
+-	 *   never hide the overlay into a state nothing can reopen.
+-	 */
++	/** When collapsed, keep drafts and reject answer edits until the dialog reopens. */
+ 	collapsed: boolean;
+ }
+ 
+@@ -48,7 +34,7 @@ export interface QuestionnaireState {
+  * because `keybindings` / `inputBuffer` must never reach view setProps consumers.
+  */
+ export interface QuestionnaireRuntime {
+-	keybindings: { matches(data: string, name: string): boolean };
++	keybindings: Pick<KeybindingsManager, "matches">;
+ 	inputBuffer: string;
+ 	canMoveInputUp: boolean;
+ 	canMoveInputDown: boolean;
+@@ -56,10 +42,6 @@ export interface QuestionnaireRuntime {
+ 	isMulti: boolean;
+ 	currentItem: WrappingSelectItem | undefined;
+ 	items: readonly WrappingSelectItem[];
+-	/**
+-	 * Key spec for the collapse/expand shortcut, e.g. `"ctrl+]"` or `"alt+o"`. Resolved
+-	 * from `AskUserQuestionConfig.collapseKey` (or the package default). When `"off"`,
+-	 * the collapse shortcut is disabled.
+-	 */
+-	collapseKey: string;
++	/** Canonical key event id, or undefined if collapse is disabled. */
++	collapseKey: string | undefined;
+ }
+diff --git a/view/component-binding.ts b/view/component-binding.ts
+index ebd0c8f..694da33 100644
+--- a/view/component-binding.ts
++++ b/view/component-binding.ts
+@@ -21,7 +21,6 @@ export interface PerTabBinding<P> {
+ 
+ export interface BoundGlobalBinding {
+ 	apply(state: QuestionnaireState, ctx: BindingContext): void;
+-	invalidate(): void;
+ }
+ 
+ export interface BoundPerTabBinding {
+@@ -31,7 +30,6 @@ export interface BoundPerTabBinding {
+ export function globalBinding<P>(spec: ComponentBinding<P>): BoundGlobalBinding {
+ 	return {
+ 		apply: (state, ctx) => spec.component.setProps(spec.select(state, ctx)),
+-		invalidate: () => spec.component.invalidate(),
+ 	};
+ }
+ 
+diff --git a/view/components/inline-input.ts b/view/components/inline-input.ts
+index 5c1abbf..ed35979 100644
+--- a/view/components/inline-input.ts
++++ b/view/components/inline-input.ts
+@@ -1,10 +1,6 @@
+-import { CURSOR_MARKER, wrapTextWithAnsi } from "@earendil-works/pi-tui";
++import { wrap } from "@oh-my-pi/pi-tui/text/width";
+ 
+-// Grapheme-aware extraction at the cursor: pi-tui's Editor reports UTF-16
+-// line/column positions, so the cursor can land between code units of one cluster
+-// (emoji, ZWJ, combining marks). Single-code-unit slicing would split the cluster
+-// across the SGR 7/27 boundary. Both single- and multi-select views share this
+-// cursor-building core.
++// Keep the reverse-video cursor on a whole grapheme, including emoji and combining marks.
+ const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+ 
+ export interface RenderInlineInputOptions {
+@@ -32,12 +28,8 @@ function resolveCursorOffset(buffer: string, requested: number | undefined): num
+ }
+ 
+ /**
+- * Build the cursor-marked raw string for the whole buffer: `before | CURSOR_MARKER |
+- * SGR-7 reverse-video cell | SGR-27 | after`. The cell UNDER the cursor is the single
+- * grapheme at the offset (or U+00A0 NBSP at end-of-buffer / on a literal space — NBSP is
+- * wrap-safe where a literal space would tokenize as a wrap break). Zero characters shift;
+- * the column under the cursor inverts. `CURSOR_MARKER` is zero-width so wrap/truncate math
+- * is preserved.
++ * Build the cursor-marked raw string: before, a reverse-video grapheme, then after.
++ * Draw an NBSP at end-of-buffer or on a space so it survives wrapping.
+  */
+ function buildCursorRaw(buffer: string, offset: number): string {
+ 	const before = buffer.slice(0, offset);
+@@ -48,7 +40,7 @@ function buildCursorRaw(buffer: string, offset: number): string {
+ 	const cursorAtLineEnd = rawAt === "\n";
+ 	const atCursor = rawAt === "" || rawAt === " " || cursorAtLineEnd ? "\xa0" : rawAt;
+ 	const after = buffer.slice(offset + (cursorAtLineEnd ? 0 : rawAt.length));
+-	return `${before}${CURSOR_MARKER}\x1b[7m${atCursor}\x1b[27m${after}`;
++	return `${before}\x1b[7m${atCursor}\x1b[27m${after}`;
+ }
+ 
+ /**
+@@ -59,7 +51,7 @@ function buildCursorRaw(buffer: string, offset: number): string {
+ export function renderInlineInputRow(opts: RenderInlineInputOptions): string[] {
+ 	const { buffer, cursorOffset, rowPrefix, continuationPrefix, contentWidth, selectedText } = opts;
+ 	const raw = buildCursorRaw(buffer, resolveCursorOffset(buffer, cursorOffset));
+-	return wrapTextWithAnsi(raw, contentWidth).map((segment, index) => {
++	return wrap(raw, contentWidth).map((segment, index) => {
+ 		const prefix = index === 0 ? rowPrefix : continuationPrefix;
+ 		return selectedText(`${prefix}${segment}`);
+ 	});
+diff --git a/view/components/multi-select-view.ts b/view/components/multi-select-view.ts
+index 6a36357..f2b36aa 100644
+--- a/view/components/multi-select-view.ts
++++ b/view/components/multi-select-view.ts
+@@ -1,5 +1,5 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
++import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+ import { displayLabel } from "../../state/i18n-bridge.js";
+ import type { QuestionData } from "../../tool/types.js";
+ import type { StatefulView } from "../stateful-view.js";
+@@ -77,8 +77,6 @@ export class MultiSelectView implements StatefulView<MultiSelectViewProps> {
+ 		this.cachedLayout = undefined;
+ 	}
+ 
+-	handleInput(_data: string): void {}
+-
+ 	invalidate(): void {
+ 		this.cachedLayout = undefined;
+ 	}
+@@ -124,14 +122,14 @@ export class MultiSelectView implements StatefulView<MultiSelectViewProps> {
+ 			const pointer = row.active ? this.theme.fg("accent", ACTIVE_POINTER) : INACTIVE_POINTER;
+ 			// Checked and active rows share the accent hue, matching the dialog's selection rhythm.
+ 			const box = row.checked ? this.theme.fg("accent", CHECKED) : this.theme.fg("muted", UNCHECKED);
+-			const label = truncateToWidth(opt.label, contentWidth, "…");
++			const label = truncate(opt.label, contentWidth);
+ 			const styledLabel = row.active ? this.theme.fg("accent", this.theme.bold(label)) : label;
+ 			const number = String(i + 1).padStart(numberWidth, " ");
+ 			build.lines.push(
+-				truncateToWidth(`${pointer}${number}${NUMBER_SEPARATOR}${box}${BOX_LABEL_GAP}${styledLabel}`, width, ""),
++				truncate(`${pointer}${number}${NUMBER_SEPARATOR}${box}${BOX_LABEL_GAP}${styledLabel}`, width, ""),
+ 			);
+ 			if (opt.description) {
+-				for (const segment of wrapTextWithAnsi(opt.description, contentWidth)) {
++				for (const segment of wrap(opt.description, contentWidth)) {
+ 					build.lines.push(CONTINUATION_INDENT + this.theme.fg("muted", segment));
+ 				}
+ 			}
+@@ -145,7 +143,7 @@ export class MultiSelectView implements StatefulView<MultiSelectViewProps> {
+ 		const nextLabel = this.props.nextActive
+ 			? this.theme.fg("accent", this.theme.bold(this.props.nextLabel))
+ 			: this.props.nextLabel;
+-		build.lines.push(truncateToWidth(`${nextPointer}${nextLabel}`, width, ""));
++		build.lines.push(truncate(`${nextPointer}${nextLabel}`, width, ""));
+ 		if (this.props.nextActive) build.focusedRange = [nextStart, build.lines.length];
+ 	}
+ 
+@@ -169,7 +167,7 @@ export class MultiSelectView implements StatefulView<MultiSelectViewProps> {
+ 			});
+ 		}
+ 
+-		return wrapTextWithAnsi(other.inputBuffer || displayLabel("other"), contentWidth).map((segment, index) => {
++		return wrap(other.inputBuffer || displayLabel("other"), contentWidth).map((segment, index) => {
+ 			const line = `${index === 0 ? rowPrefix : continuationPrefix}${segment}`;
+ 			return other.active ? selectedText(line) : line;
+ 		});
+diff --git a/view/components/option-list-view.ts b/view/components/option-list-view.ts
+index 1a4e32f..a730f1e 100644
+--- a/view/components/option-list-view.ts
++++ b/view/components/option-list-view.ts
+@@ -13,11 +13,7 @@ export interface OptionListViewConfig {
+ }
+ 
+ /**
+- * Per-tick projection of OptionListView state. After Phase 11b, `inputBuffer`
+- * is part of the props bag — the session-owned `inlineInput` (a headless
+- * `pi-tui` Editor instance) supplies its current `getText()` here per tick.
+- * `OptionListView` is purely props-driven; the imperative buffer surface and
+- * read-back getters are gone.
++ * Per-tick projection of option-list state, including the session's current draft.
+  */
+ export interface OptionListViewProps {
+ 	selectedIndex: number;
+@@ -52,12 +48,6 @@ export class OptionListView implements StatefulView<OptionListViewProps> {
+ 		this.select.setInputCursorOffset(props.inputCursorOffset);
+ 	}
+ 
+-	handleInput(_data: string): void {}
+-
+-	invalidate(): void {
+-		this.select.invalidate();
+-	}
+-
+ 	render(width: number): string[] {
+ 		return this.select.render(width);
+ 	}
+diff --git a/view/components/preview/markdown-content-cache.ts b/view/components/preview/markdown-content-cache.ts
+index 0a144f7..7fe4c0c 100644
+--- a/view/components/preview/markdown-content-cache.ts
++++ b/view/components/preview/markdown-content-cache.ts
+@@ -1,5 +1,6 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import { Markdown, type MarkdownTheme, visibleWidth } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
++import { renderMarkdown } from "@oh-my-pi/pi-tui/text/markdown/render";
++import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+ import { t } from "../../../state/i18n-bridge.js";
+ import type { QuestionData } from "../../../tool/types.js";
+ import { stripFenceMarkers } from "./preview-box-renderer.js";
+@@ -12,31 +13,20 @@ export const NO_PREVIEW_TEXT = "No preview available";
+ /** 1 blank separator + 1 affordance text row reserved when `hasAnyPreview` (height stability of the affordance row's offset relative to the box). */
+ export const NOTES_AFFORDANCE_OVERHEAD = 2;
+ 
+-/**
+- * Per-question cache for rendered markdown previews. Width-keyed: switching the
+- * inner width invalidates every cached `Markdown`'s render output (pi-tui's
+- * `Markdown.render(width)` re-wraps when width changes).
+- *
+- * Replaces the inline `previewTexts`, `markdownCache`, `cachedWidth` triple from
+- * the previous monolithic `preview-pane.ts`. One Markdown per option, lazy on
+- * first request, never re-constructed — count semantics frozen by tests.
+- */
++/** Rendered previews at the current inner width, populated on demand. */
+ export class MarkdownContentCache {
+ 	private readonly previewTexts: Map<number, string>;
+-	private readonly markdownCache: Map<number, Markdown>;
++	private readonly rendered = new Map<number, string[]>();
+ 	private cachedWidth: number | undefined;
+ 	private readonly theme: Theme;
+-	private readonly markdownTheme: MarkdownTheme;
+ 
+-	constructor(question: QuestionData, theme: Theme, markdownTheme: MarkdownTheme) {
++	constructor(question: QuestionData, theme: Theme) {
+ 		this.theme = theme;
+-		this.markdownTheme = markdownTheme;
+ 		this.previewTexts = new Map();
+ 		for (let i = 0; i < question.options.length; i++) {
+ 			const raw = question.options[i]?.preview;
+ 			if (raw && raw.length > 0) this.previewTexts.set(i, raw);
+ 		}
+-		this.markdownCache = new Map();
+ 	}
+ 
+ 	hasAnyPreview(): boolean {
+@@ -47,13 +37,10 @@ export class MarkdownContentCache {
+ 		return this.previewTexts.has(optionIndex);
+ 	}
+ 
+-	/**
+-	 * Compute the body lines for a given option at a given inner width. Width changes
+-	 * invalidate the per-Markdown render cache.
+-	 */
++	/** Compute the body lines for an option at the given inner width. */
+ 	bodyFor(optionIndex: number, innerWidth: number): string[] {
+ 		if (this.cachedWidth !== innerWidth) {
+-			for (const md of this.markdownCache.values()) md.invalidate();
++			this.rendered.clear();
+ 			this.cachedWidth = innerWidth;
+ 		}
+ 		const text = this.previewTexts.get(optionIndex);
+@@ -62,16 +49,20 @@ export class MarkdownContentCache {
+ 			const pad = Math.max(0, innerWidth - visibleWidth(placeholder));
+ 			return [placeholder + " ".repeat(pad)];
+ 		}
+-		let md = this.markdownCache.get(optionIndex);
+-		if (!md) {
+-			md = new Markdown(text, 0, 0, this.markdownTheme);
+-			this.markdownCache.set(optionIndex, md);
++		let rows = this.rendered.get(optionIndex);
++		if (!rows) {
++			rows = stripFenceMarkers(renderMarkdown(text, innerWidth, {
++				theme: this.theme,
++				codeFrame: false,
++				codeIndent: 0,
++			}));
++			this.rendered.set(optionIndex, rows);
+ 		}
+-		return stripFenceMarkers(md.render(innerWidth));
++		return rows;
+ 	}
+ 
+ 	invalidate(): void {
+-		for (const md of this.markdownCache.values()) md.invalidate();
++		this.rendered.clear();
+ 		this.cachedWidth = undefined;
+ 	}
+ }
+diff --git a/view/components/preview/preview-block-renderer.ts b/view/components/preview/preview-block-renderer.ts
+index c7dc071..670f7e8 100644
+--- a/view/components/preview/preview-block-renderer.ts
++++ b/view/components/preview/preview-block-renderer.ts
+@@ -1,5 +1,4 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import type { MarkdownTheme } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
+ import { t } from "../../../state/i18n-bridge.js";
+ import type { QuestionData } from "../../../tool/types.js";
+ import {
+@@ -37,7 +36,6 @@ function innerWidthFor(width: number): number {
+ export interface PreviewBlockRendererConfig {
+ 	question: QuestionData;
+ 	theme: Theme;
+-	markdownTheme: MarkdownTheme;
+ }
+ 
+ /**
+@@ -56,7 +54,7 @@ export class PreviewBlockRenderer {
+ 
+ 	constructor(config: PreviewBlockRendererConfig) {
+ 		this.theme = config.theme;
+-		this.cache = new MarkdownContentCache(config.question, config.theme, config.markdownTheme);
++		this.cache = new MarkdownContentCache(config.question, config.theme);
+ 	}
+ 
+ 	hasAnyPreview(): boolean {
+diff --git a/view/components/preview/preview-box-renderer.ts b/view/components/preview/preview-box-renderer.ts
+index b275479..7a76300 100644
+--- a/view/components/preview/preview-box-renderer.ts
++++ b/view/components/preview/preview-box-renderer.ts
+@@ -1,4 +1,4 @@
+-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
++import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+ 
+ const ANSI_SGR_RE = /\x1b\[[0-9;]*m/g;
+ const ANSI_OSC8_RE = /\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+@@ -45,7 +45,7 @@ export function renderBorderedBox(
+ 	const top = colorFn(`┌${"─".repeat(dashSpan)}┐`);
+ 	const out: string[] = [top];
+ 	for (const line of lines) {
+-		const padded = truncateToWidth(line, contentInner, "", true);
++		const padded = truncate(line, contentInner, "", true);
+ 		out.push(`${colorFn("│")}${pad}${padded}${pad}${colorFn("│")}`);
+ 	}
+ 	if (hidden > 0) {
+@@ -67,9 +67,8 @@ export function renderBorderedBox(
+  *   contentWidth = max(minWidth, widestRenderedLine)
+  *   boxWidth     = min(contentWidth + 4, effectiveMaxWidth)
+  *
+- * Trailing whitespace is stripped before measuring because pi-tui's
+- * `Markdown.render(width)` pads every line to `width`, which would otherwise force
+- * the box to fill the whole column allocation.
++ * The markdown renderer pads rows to their given width. Ignore that padding
++ * when measuring so the box can fit its content.
+  */
+ export function computeBoxDimensions(
+ 	contentLines: readonly string[],
+diff --git a/view/components/preview/preview-layout-decider.ts b/view/components/preview/preview-layout-decider.ts
+index 1cc33dd..586328e 100644
+--- a/view/components/preview/preview-layout-decider.ts
++++ b/view/components/preview/preview-layout-decider.ts
+@@ -1,4 +1,4 @@
+-import { visibleWidth } from "@earendil-works/pi-tui";
++import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+ import type { QuestionData } from "../../../tool/types.js";
+ import type { WrappingSelectItem } from "../wrapping-select.js";
+ import { BORDER_HORIZONTAL_OVERHEAD, BORDER_INNER_PADDING_HORIZONTAL } from "./preview-box-renderer.js";
+diff --git a/view/components/preview/preview-pane.ts b/view/components/preview/preview-pane.ts
+index 398680f..608ea02 100644
+--- a/view/components/preview/preview-pane.ts
++++ b/view/components/preview/preview-pane.ts
+@@ -1,4 +1,4 @@
+-import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
++import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+ import type { QuestionData } from "../../../tool/types.js";
+ import type { StatefulView } from "../../stateful-view.js";
+ import type { OptionListView } from "../option-list-view.js";
+@@ -76,7 +76,7 @@ export interface PreviewPaneConfig {
+  * combines them via `decideLayout` (mode threaded into both calls — never
+  * re-derived).
+  */
+-export class PreviewPane implements StatefulView<PreviewPaneProps>, Component {
++export class PreviewPane implements StatefulView<PreviewPaneProps> {
+ 	private readonly question: QuestionData;
+ 	private readonly getTerminalWidth: () => number;
+ 	private readonly optionListView: OptionListView;
+@@ -111,11 +111,9 @@ export class PreviewPane implements StatefulView<PreviewPaneProps>, Component {
+ 		this.props = props;
+ 	}
+ 
+-	handleInput(_data: string): void {}
+ 
+ 	invalidate(): void {
+ 		this.previewBlock.invalidate();
+-		this.optionListView.invalidate();
+ 	}
+ 
+ 	render(width: number): string[] {
+@@ -203,10 +201,10 @@ export class PreviewPane implements StatefulView<PreviewPaneProps>, Component {
+ 		for (let i = 0; i < rows; i++) {
+ 			const leftRaw = leftLines[i] ?? "";
+ 			const rightRaw = rightLines[i] ?? "";
+-			const leftClamped = truncateToWidth(leftRaw, leftWidth, "");
++			const leftClamped = truncate(leftRaw, leftWidth, "");
+ 			const leftPad = " ".repeat(Math.max(0, leftWidth - visibleWidth(leftClamped)));
+ 			const joined = `${leftClamped}${leftPad}${gapStr}${rightRaw}`;
+-			out.push(truncateToWidth(joined, width, ""));
++			out.push(truncate(joined, width, ""));
+ 		}
+ 		return out;
+ 	}
+@@ -227,7 +225,7 @@ export class PreviewPane implements StatefulView<PreviewPaneProps>, Component {
+ 			// A line wider than the box (a long-locale notes affordance) slides left to
+ 			// stay fully visible; truncation engages only when the column itself runs out.
+ 			const pad = Math.max(PREVIEW_PADDING_LEFT, Math.min(boxAlignedPad, colWidth - visibleWidth(line)));
+-			return `${" ".repeat(pad)}${truncateToWidth(line, colWidth - pad, "")}`;
++			return `${" ".repeat(pad)}${truncate(line, colWidth - pad, "")}`;
+ 		});
+ 	}
+ }
+diff --git a/view/components/submit-picker.ts b/view/components/submit-picker.ts
+index c121f1c..8126322 100644
+--- a/view/components/submit-picker.ts
++++ b/view/components/submit-picker.ts
+@@ -1,5 +1,5 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import { truncateToWidth } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
++import { truncate } from "@oh-my-pi/pi-tui/text/width";
+ import { t } from "../../state/i18n-bridge.js";
+ import type { StatefulView } from "../stateful-view.js";
+ 
+@@ -42,10 +42,6 @@ export class SubmitPicker implements StatefulView<SubmitPickerProps> {
+ 		this.props = props;
+ 	}
+ 
+-	handleInput(_data: string): void {}
+-
+-	invalidate(): void {}
+-
+ 	naturalHeight(_width: number): number {
+ 		return 2;
+ 	}
+@@ -58,7 +54,7 @@ export class SubmitPicker implements StatefulView<SubmitPickerProps> {
+ 			const pointer = active ? ACTIVE_POINTER : INACTIVE_POINTER;
+ 			const number = `${i + 1}${NUMBER_SEPARATOR}`;
+ 			const label = active ? this.theme.fg("accent", this.theme.bold(text)) : this.theme.fg("text", text);
+-			lines.push(truncateToWidth(`${pointer}${number}${label}`, width, ""));
++			lines.push(truncate(`${pointer}${number}${label}`, width, ""));
+ 		}
+ 		return lines;
+ 	}
+diff --git a/view/components/tab-bar.ts b/view/components/tab-bar.ts
+index 8c99ad3..da8c0bb 100644
+--- a/view/components/tab-bar.ts
++++ b/view/components/tab-bar.ts
+@@ -1,5 +1,5 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import { truncateToWidth } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
++import { truncate } from "@oh-my-pi/pi-tui/text/width";
+ import type { StatefulView } from "../stateful-view.js";
+ 
+ /**
+@@ -27,10 +27,6 @@ export class TabBar implements StatefulView<TabBarProps> {
+ 		this.props = props;
+ 	}
+ 
+-	handleInput(_data: string): void {}
+-
+-	invalidate(): void {}
+-
+ 	render(width: number): string[] {
+ 		const pieces: string[] = [" ← "];
+ 
+@@ -51,7 +47,7 @@ export class TabBar implements StatefulView<TabBarProps> {
+ 		pieces.push(submitStyled);
+ 		pieces.push(" →");
+ 
+-		const tabLine = truncateToWidth(pieces.join(""), width, "");
++		const tabLine = truncate(pieces.join(""), width, "");
+ 		return [tabLine, ""];
+ 	}
+ }
+diff --git a/view/components/wrapping-select.ts b/view/components/wrapping-select.ts
+index 1de3eb5..90f60bb 100644
+--- a/view/components/wrapping-select.ts
++++ b/view/components/wrapping-select.ts
+@@ -1,5 +1,4 @@
+-import type { Component } from "@earendil-works/pi-tui";
+-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
++import { visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+ import { renderInlineInputRow } from "./inline-input.js";
+ 
+ /**
+@@ -41,7 +40,7 @@ export interface WrappingSelectOptions {
+ 	totalItemsForNumbering?: number;
+ }
+ 
+-export class WrappingSelect implements Component {
++export class WrappingSelect {
+ 	private static readonly ACTIVE_POINTER = "❯ ";
+ 	private static readonly INACTIVE_POINTER = "  ";
+ 	private static readonly NUMBER_SEPARATOR = ". ";
+@@ -127,11 +126,6 @@ export class WrappingSelect implements Component {
+ 		this.inputCursorOffset = offset;
+ 	}
+ 
+-	/** Intentionally empty — input is routed at the container level. */
+-	handleInput(_data: string): void {}
+-
+-	invalidate(): void {}
+-
+ 	render(width: number): string[] {
+ 		if (this.items.length === 0) return [];
+ 
+@@ -277,7 +271,7 @@ export class WrappingSelect implements Component {
+ 		contentWidth: number,
+ 		applySelectedStyle: boolean,
+ 	): string[] {
+-		const wrapped = wrapTextWithAnsi(label, contentWidth);
++		const wrapped = wrap(label, contentWidth);
+ 		return wrapped.map((segment, index) => {
+ 			const prefix = index === 0 ? rowPrefix : continuationPrefix;
+ 			const line = `${prefix}${segment}`;
+@@ -291,7 +285,7 @@ export class WrappingSelect implements Component {
+ 		contentWidth: number,
+ 	): string[] {
+ 		if (!description) return [];
+-		const wrapped = wrapTextWithAnsi(description, contentWidth);
++		const wrapped = wrap(description, contentWidth);
+ 		return wrapped.map((segment) => `${continuationPrefix}${this.theme.description(segment)}`);
+ 	}
+ }
+diff --git a/view/dialog-builder.ts b/view/dialog-builder.ts
+index a607e87..1918718 100644
+--- a/view/dialog-builder.ts
++++ b/view/dialog-builder.ts
+@@ -1,9 +1,10 @@
+-import { DynamicBorder, type Theme } from "@earendil-works/pi-coding-agent";
+-import { type Component, Container, type Editor, Spacer } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
+ import { DEFAULT_COLLAPSE_KEY, formatKeySpecForDisplay } from "../config.js";
++import type { QuestionnaireInput } from "../state/questionnaire-input.js";
+ import type { QuestionnaireState } from "../state/state.js";
+ import type { QuestionData } from "../tool/types.js";
+ import type { PreviewPaneProps } from "./components/preview/preview-pane.js";
++import type { SubmitPicker } from "./components/submit-picker.js";
+ import type { TabBar } from "./components/tab-bar.js";
+ import type { StatefulView } from "./stateful-view.js";
+ import type { TabComponents } from "./tab-components.js";
+@@ -115,16 +116,16 @@ export interface DialogConfig {
+ 	theme: Theme;
+ 	questions: readonly QuestionData[];
+ 	tabBar: TabBar | undefined;
+-	notesInput: Editor;
++	notesInput: QuestionnaireInput;
+ 	isMulti: boolean;
+ 	tabsByIndex: ReadonlyArray<TabComponents>;
+ 	/** Optional so single-question mode and non-submit tests can omit it; SubmitTabStrategy falls back to Spacer rows. */
+-	submitPicker?: Component;
++	submitPicker?: SubmitPicker;
+ 	/** Worst-case body height across all tabs/options. Determines the stable overall dialog footprint. */
+ 	getBodyHeight: (width: number) => number;
+ 	/** Body height of the CURRENTLY active tab/option. The chrome subtracts this from `getBodyHeight` to absorb the residual OUTSIDE the bordered region. */
+ 	getCurrentBodyHeight: (width: number) => number;
+-	/** Terminal height getter. Mirrors `getTerminalWidth` — reads `tui.terminal.rows` at render time. */
++	/** Terminal height at render time. */
+ 	getTerminalRows: () => number;
+ 	/**
+ 	 * Resolved collapse/expand key spec (`resolveCollapseKey` output: `"ctrl+]"`,
+@@ -169,6 +170,7 @@ export class DialogView implements StatefulView<DialogProps> {
+ 					questions: config.questions,
+ 					submitPicker: config.submitPicker,
+ 					notesInput: config.notesInput,
++					collapseKey: config.collapseKey,
+ 				})
+ 			: undefined;
+ 		this.maxFooterRowCount = Math.max(this.questionStrategy.footerRowCount, this.submitStrategy?.footerRowCount ?? 0);
+@@ -178,37 +180,30 @@ export class DialogView implements StatefulView<DialogProps> {
+ 		this.liveProps = props;
+ 	}
+ 
+-	handleInput(_data: string): void {}
+-
+-	// Invalidation is driven by `QuestionnairePropsAdapter.invalidate()`, which
+-	// owns the full set of renderables (binding registries + extras like
+-	// `notesInput`). DialogView has no cached layout of its own.
+-	invalidate(): void {}
+-
+ 	render(width: number): string[] {
+ 		const state = this.liveProps.state;
+ 		const onSubmit = this.config.isMulti && state.currentTab === this.config.questions.length;
+ 		const strategy = onSubmit && this.submitStrategy ? this.submitStrategy : this.questionStrategy;
+ 
+-		// Cache heading rows (avoid double construction in render and container build).
+-		const headingRowCache = strategy.headingRows(state);
+-		const headingCount = headingRowCache.length;
+-
+-		// Build container WITHOUT residual spacer — spacer handled below based on overflow.
+-		const natural = this.buildContainerFromStrategy(strategy, headingRowCache).render(width);
+-
+-		// Fixed region sizes (deterministic from structure).
+-		// TabBar.render() returns [tabLine, ""] — always 2 rows.
+-		const topFixed = 1 + (this.config.isMulti && this.config.tabBar ? 2 : 0) + 1;
+-		const bottomFixed = 1 + strategy.footerRowCount;
+-		const middleRows = natural.length - topFixed - bottomFixed;
++		const border = this.config.theme.fg("accent", "─".repeat(width));
++		const top = [border];
++		if (this.config.isMulti && this.config.tabBar) top.push(...this.config.tabBar.render(width));
++		top.push("");
++		const heading = strategy.headingRows(width, state);
++		const body = strategy.bodyRows(width, state);
++		const middle = [...heading, ...body, "", ...strategy.midRows(width, state)];
++		const bottom = [border, ...strategy.footerRows(width, state)];
++		const natural = [...top, ...middle, ...bottom];
++		const topFixed = top.length;
++		const bottomFixed = bottom.length;
++		const middleRows = middle.length;
+ 
+ 		// Residual spacer: equalizes total height across tabs (only needed when no overflow).
+ 		const spacerRows = Math.max(
+ 			0,
+ 			this.config.getBodyHeight(width) +
+ 				this.maxFooterRowCount -
+-				strategy.bodyHeight(width, state) -
++				strategy.bodyHeight(width, body.length) -
+ 				strategy.footerRowCount,
+ 		);
+ 
+@@ -226,7 +221,7 @@ export class DialogView implements StatefulView<DialogProps> {
+ 
+ 		const scrollStart = computeScrollStart(
+ 			strategy.focusedItemRowRange(width, state),
+-			headingCount,
++			heading.length,
+ 			availableMiddle,
+ 			middleRows,
+ 		);
+@@ -248,25 +243,4 @@ export class DialogView implements StatefulView<DialogProps> {
+ 		return result.length > termRows ? result.slice(0, termRows) : result;
+ 	}
+ 
+-	private buildContainerFromStrategy(strategy: TabContentStrategy, headingRowCache: Component[]): Container {
+-		const { theme, isMulti, tabBar } = this.config;
+-		const state = this.liveProps.state;
+-		const container = new Container();
+-		const border = () => new DynamicBorder((s) => theme.fg("accent", s));
+-
+-		container.addChild(border());
+-		if (isMulti && tabBar) container.addChild(tabBar);
+-		container.addChild(new Spacer(1));
+-
+-		for (const c of headingRowCache) container.addChild(c);
+-		container.addChild(strategy.bodyComponent(state));
+-		container.addChild(new Spacer(1));
+-		for (const c of strategy.midRows(state)) container.addChild(c);
+-
+-		container.addChild(border());
+-		for (const c of strategy.footerRows(state)) container.addChild(c);
+-
+-		// BodyResidualSpacer moved out of Container — handled in render().
+-		return container;
+-	}
+ }
+diff --git a/view/props-adapter.ts b/view/props-adapter.ts
+index 1f61828..b2269ef 100644
+--- a/view/props-adapter.ts
++++ b/view/props-adapter.ts
+@@ -1,4 +1,4 @@
+-import type { Editor } from "@earendil-works/pi-tui";
++import type { QuestionnaireInput } from "../state/questionnaire-input.js";
+ import type { BindingContext, PerTabBindingContext } from "../state/selectors/contract.js";
+ import { selectActivePreviewPaneIndex } from "../state/selectors/derivations.js";
+ import { selectActiveView } from "../state/selectors/focus.js";
+@@ -8,33 +8,14 @@ import type { BoundGlobalBinding, BoundPerTabBinding } from "./component-binding
+ import type { WrappingSelectItem } from "./components/wrapping-select.js";
+ import type { TabComponents } from "./tab-components.js";
+ 
+-/** Cache-invalidation contract used by the adapter. `pi-tui` `Component` already satisfies it. */
+-interface Invalidatable {
+-	invalidate(): void;
+-}
+-
+-function getInputCursorOffset(input: Editor): number {
+-	const lines = input.getLines();
+-	const cursor = input.getCursor();
+-	let offset = cursor.col;
+-	for (let i = 0; i < cursor.line; i++) offset += (lines[i]?.length ?? 0) + 1;
+-	return offset;
+-}
+-
+ export interface QuestionnairePropsAdapterConfig {
+-	tui: { requestRender(): void };
++	requestRender: () => void;
+ 	questions: readonly QuestionData[];
+ 	itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>;
+ 	tabsByIndex: ReadonlyArray<TabComponents>;
+-	inlineInput: Editor;
++	inlineInput: QuestionnaireInput;
+ 	globalBindings: ReadonlyArray<BoundGlobalBinding>;
+ 	perTabBindings: ReadonlyArray<BoundPerTabBinding>;
+-	/**
+-	 * Renderables not reached by the binding registries (e.g. the notes
+-	 * `Editor`, which is typed into directly and has no props). Walked by
+-	 * `invalidate()` after the binding-driven components.
+-	 */
+-	extraInvalidatables?: ReadonlyArray<Invalidatable>;
+ }
+ 
+ /**
+@@ -47,24 +28,22 @@ export interface QuestionnairePropsAdapterConfig {
+  * `selectOptionListProps` sees the live value.
+  */
+ export class QuestionnairePropsAdapter {
+-	private readonly tui: QuestionnairePropsAdapterConfig["tui"];
++	private readonly requestRender: QuestionnairePropsAdapterConfig["requestRender"];
+ 	private readonly questions: readonly QuestionData[];
+ 	private readonly itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>;
+ 	private readonly tabsByIndex: ReadonlyArray<TabComponents>;
+-	private readonly inlineInput: Editor;
++	private readonly inlineInput: QuestionnaireInput;
+ 	private readonly globalBindings: ReadonlyArray<BoundGlobalBinding>;
+ 	private readonly perTabBindings: ReadonlyArray<BoundPerTabBinding>;
+-	private readonly extraInvalidatables: ReadonlyArray<Invalidatable>;
+ 
+ 	constructor(config: QuestionnairePropsAdapterConfig) {
+-		this.tui = config.tui;
++		this.requestRender = config.requestRender;
+ 		this.questions = config.questions;
+ 		this.itemsByTab = config.itemsByTab;
+ 		this.tabsByIndex = config.tabsByIndex;
+ 		this.inlineInput = config.inlineInput;
+ 		this.globalBindings = config.globalBindings;
+ 		this.perTabBindings = config.perTabBindings;
+-		this.extraInvalidatables = config.extraInvalidatables ?? [];
+ 	}
+ 
+ 	apply(state: QuestionnaireState): void {
+@@ -78,8 +57,8 @@ export class QuestionnairePropsAdapter {
+ 			itemsByTab: this.itemsByTab,
+ 			totalQuestions,
+ 			activeView,
+-			inputBuffer: this.inlineInput.getText(),
+-			inputCursorOffset: getInputCursorOffset(this.inlineInput),
++			inputBuffer: this.inlineInput.text,
++			inputCursorOffset: this.inlineInput.cursor,
+ 			activePreviewPane,
+ 		};
+ 
+@@ -95,23 +74,14 @@ export class QuestionnairePropsAdapter {
+ 			}
+ 		}
+ 
+-		this.tui.requestRender();
++		this.requestRender();
+ 	}
+ 
+-	/**
+-	 * Invalidates every owned renderable. Called by the session in place of
+-	 * the old `dialog.invalidate()` forwarding chain — DialogView no longer
+-	 * reaches into siblings (tabBar, notesInput, activePreviewPane).
+-	 * Iterates the same registries used by `apply()` plus
+-	 * `extraInvalidatables` for components outside the binding system.
+-	 */
++	/** Discard measurements when the canvas is mounted again. */
+ 	invalidate(): void {
+-		for (const b of this.globalBindings) b.invalidate();
+ 		for (const tab of this.tabsByIndex) {
+-			tab.optionList.invalidate();
+ 			tab.preview.invalidate();
+ 			tab.multiSelect?.invalidate();
+ 		}
+-		for (const x of this.extraInvalidatables) x.invalidate();
+ 	}
+ }
+diff --git a/view/stateful-view.ts b/view/stateful-view.ts
+index 362862a..8f9515a 100644
+--- a/view/stateful-view.ts
++++ b/view/stateful-view.ts
+@@ -1,12 +1,11 @@
+-import type { Component } from "@earendil-works/pi-tui";
+-
+ /**
+  * Generic prop-driven component contract. Every renderable owns its own `P` shape;
+  * the adapter computes `P` from canonical state via per-component selectors and
+  * pushes it via `setProps`. `focused: boolean` is a field on `P` only where the
+  * component needs it.
+  */
+-export interface StatefulView<P> extends Component {
++export interface StatefulView<P> {
++	render(width: number): string[];
+ 	setProps(props: P): void;
+ }
+ 
+diff --git a/view/tab-content-strategy.ts b/view/tab-content-strategy.ts
+index e430fa9..8e04179 100644
+--- a/view/tab-content-strategy.ts
++++ b/view/tab-content-strategy.ts
+@@ -1,9 +1,12 @@
+-import type { Theme } from "@earendil-works/pi-coding-agent";
+-import { type Component, Container, type Editor, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
++import type { ExtensionTheme as Theme } from "@oh-my-pi/pi-coding-agent";
++import { truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
+ import { COLLAPSE_KEY_OFF, formatKeySpecForDisplay } from "../config.js";
+ import { t } from "../state/i18n-bridge.js";
++import type { QuestionnaireInput } from "../state/questionnaire-input.js";
+ import { formatAnswerScalar } from "../tool/format-answer.js";
+ import type { QuestionData } from "../tool/types.js";
++import { renderInlineInputRow } from "./components/inline-input.js";
++import type { SubmitPicker } from "./components/submit-picker.js";
+ import type { PreviewPane, PreviewPaneProps } from "./components/preview/preview-pane.js";
+ import {
+ 	type DialogState,
+@@ -29,30 +32,21 @@ const GLOBAL_NOTES_HEADER = "Global note:";
+ const REVIEW_GLOBAL_HINT = "n to add a note";
+ const REVIEW_NOTE_LABEL = "Note";
+ 
+-/**
+- * Single-row, width-clipped chrome cell. The footer row count is invariant
+- * (`QuestionTabStrategy.footerRowCount = 2`) — pi-tui's `Text` word-wraps when
+- * the styled hint exceeds `width`, inflating that row count and desyncing the
+- * `bodyHeight + footerRowCount` math in `DialogView.render`. Clipping with
+- * `truncateToWidth` (ANSI-aware, matches `multi-select-view.ts` usage) keeps
+- * the hint on one line; the collapse affordance falls off the right edge with
+- * `…` on terminals too narrow to advertise it.
+- */
+-class OneLineClippedText implements Component {
+-	constructor(
+-		private readonly text: string,
+-		private readonly paddingLeft: number = 0,
+-	) {}
+-
+-	render(width: number): string[] {
+-		const pad = " ".repeat(this.paddingLeft);
+-		const avail = Math.max(0, width - this.paddingLeft);
+-		return [pad + truncateToWidth(this.text, avail, "…", false)];
+-	}
+-
+-	invalidate(): void {}
++function textRows(text: string, width: number): string[] {
++	return wrap(text, Math.max(1, width - 2)).map(row => ` ${row}`);
++}
+ 
+-	handleInput(_data: string): void {}
++function notesRows(width: number, theme: Theme, heading: string, input: QuestionnaireInput): string[] {
++	const border = theme.fg("borderMuted", "─".repeat(width));
++	const draftRows = renderInlineInputRow({
++		buffer: input.text,
++		cursorOffset: input.cursor,
++		rowPrefix: "",
++		continuationPrefix: "",
++		contentWidth: width,
++		selectedText: (text) => text,
++	});
++	return [...textRows(theme.fg("muted", heading), width), border, ...draftRows, border, ""];
+ }
+ 
+ /**
+@@ -61,23 +55,13 @@ class OneLineClippedText implements Component {
+  * enforces height equality across tabs via `bodyHeight + footerRowCount`.
+  */
+ export interface TabContentStrategy {
+-	/** Total RENDERED footer rows — MUST equal what `footerRows()` actually emits. Drives residual math. */
++	/** Nominal footer height used to keep the footprint steady across tabs. */
+ 	readonly footerRowCount: number;
+-
+-	/** Variable rows above the body, after top chrome (border + tabBar + Spacer). */
+-	headingRows(state: DialogState): Component[];
+-
+-	/** Body Component placed at the body slot. */
+-	bodyComponent(state: DialogState): Component;
+-
+-	/** Natural rendered height of `bodyComponent(state)` at given width. */
+-	bodyHeight(width: number, state: DialogState): number;
+-
+-	/** Optional rows between body's trailing Spacer and the bottom border. */
+-	midRows(state: DialogState): Component[];
+-
+-	/** Footer rows below the bottom border. Rendered row count MUST equal `footerRowCount`. */
+-	footerRows(state: DialogState): Component[];
++	headingRows(width: number, state: DialogState): string[];
++	bodyRows(width: number, state: DialogState): string[];
++	bodyHeight(width: number, renderedHeight: number): number;
++	midRows(width: number, state: DialogState): string[];
++	footerRows(width: number, state: DialogState): string[];
+ 
+ 	/** Row range of the focused item within the body's rendered output, or undefined if no interactive focus. */
+ 	focusedItemRowRange(width: number, state: DialogState): [number, number] | undefined;
+@@ -88,7 +72,7 @@ export interface QuestionTabStrategyConfig {
+ 	questions: readonly QuestionData[];
+ 	getPreviewPane: () => StatefulView<PreviewPaneProps>;
+ 	tabsByIndex: ReadonlyArray<TabComponents>;
+-	notesInput: Editor;
++	notesInput: QuestionnaireInput;
+ 	isMulti: boolean;
+ 	getCurrentBodyHeight: (width: number) => number;
+ 	/** Resolved collapse key spec (`"ctrl+]"`, `"alt+o"`, or `"off"`). Drives the footer's collapse hint. */
+@@ -96,59 +80,40 @@ export interface QuestionTabStrategyConfig {
+ }
+ 
+ export class QuestionTabStrategy implements TabContentStrategy {
+-	/** Spacer(1) + OneLineClippedText(hint, 1) = 2 rendered rows. */
++	/** One blank row and one width-clipped hint. */
+ 	readonly footerRowCount = 2;
+ 
+ 	constructor(private readonly config: QuestionTabStrategyConfig) {}
+ 
+-	headingRows(state: DialogState): Component[] {
+-		const out: Component[] = [];
+-		const question = this.config.questions[state.currentTab];
+-		// In multi-question mode the tab bar already shows the header; suppress the inline badge.
+-		if (!this.config.isMulti && question?.header && question.header.length > 0) {
+-			out.push(new Text(this.config.theme.bg("selectedBg", ` ${question.header} `), 1, 0));
+-			out.push(new Spacer(1));
+-		}
+-		if (question) {
+-			out.push(new Text(this.config.theme.bold(question.question), 1, 0));
+-			out.push(new Spacer(1));
++	headingRows(width: number, state: DialogState): string[] {
++		const question = this.config.questions[state.currentTab]!;
++		const out: string[] = [];
++		if (!this.config.isMulti && question.header) {
++			out.push(...textRows(this.config.theme.bg("selectedBg", ` ${question.header} `), width), "");
+ 		}
++		out.push(...textRows(this.config.theme.bold(question.question), width), "");
+ 		return out;
+ 	}
+ 
+-	bodyComponent(state: DialogState): Component {
+-		const question = this.config.questions[state.currentTab];
+-		const mso = this.config.tabsByIndex[state.currentTab]?.multiSelect;
+-		if (question?.multiSelect === true && mso) return mso;
+-		return this.config.getPreviewPane();
++	bodyRows(width: number, state: DialogState): string[] {
++		const multi = this.config.tabsByIndex[state.currentTab]?.multiSelect;
++		return (multi ?? this.config.getPreviewPane()).render(width);
+ 	}
+ 
+-	bodyHeight(width: number, _state: DialogState): number {
++	bodyHeight(width: number): number {
+ 		return this.config.getCurrentBodyHeight(width);
+ 	}
+ 
+-	midRows(state: DialogState): Component[] {
+-		if (!state.notesVisible) return [];
+-		return [
+-			new Text(this.config.theme.fg("muted", t("notes.header", NOTES_HEADER)), 1, 0),
+-			this.config.notesInput,
+-			new Spacer(1),
+-		];
++	midRows(width: number, state: DialogState): string[] {
++		return state.notesVisible
++			? notesRows(width, this.config.theme, t("notes.header", NOTES_HEADER), this.config.notesInput)
++			: [];
+ 	}
+ 
+-	footerRows(state: DialogState): Component[] {
++	footerRows(width: number, state: DialogState): string[] {
+ 		const question = this.config.questions[state.currentTab];
+-		// OneLineClippedText (not pi-tui `Text`) — `buildHintText` includes the collapse
+-		// affordance, pushing the rendered string past 80 columns; `Text` would wrap and
+-		// break the strategy's `footerRowCount = 2` invariant. Clipping on narrow terminals
+-		// drops the trailing parts (collapse hint first, then cancel) with `…`.
+-		return [
+-			new Spacer(1),
+-			new OneLineClippedText(
+-				this.config.theme.fg("dim", buildHintText(question, this.config.isMulti, state, this.config.collapseKey)),
+-				1,
+-			),
+-		];
++		const hint = buildHintText(question, this.config.isMulti, state, this.config.collapseKey);
++		return ["", ` ${this.config.theme.fg("dim", truncate(hint, width - 1))}`];
+ 	}
+ 
+ 	focusedItemRowRange(width: number, state: DialogState): [number, number] | undefined {
+@@ -162,73 +127,54 @@ export class QuestionTabStrategy implements TabContentStrategy {
+ export interface SubmitTabStrategyConfig {
+ 	theme: Theme;
+ 	questions: readonly QuestionData[];
+-	submitPicker: Component | undefined;
+-	/** Shared notes Editor — mounted into midRows while the global-note editor is open on this tab. */
+-	notesInput: Editor;
++	submitPicker: SubmitPicker | undefined;
++	notesInput: QuestionnaireInput;
++	collapseKey: string;
+ }
+ 
+ export class SubmitTabStrategy implements TabContentStrategy {
+-	/** Spacer(1) + Text(prompt, 1) + submitPicker(2) + OneLineClippedText(hint, 1) = 5 rendered rows. Fallback path lands at 5 via 2 Spacer(1)s in the picker slot. */
++	/** Blank separator, prompt, two choices and the hint (when the prompt fits on one line). */
+ 	readonly footerRowCount = 5;
+ 
+ 	constructor(private readonly config: SubmitTabStrategyConfig) {}
+ 
+-	headingRows(_state: DialogState): Component[] {
+-		return [
+-			new Text(this.config.theme.bold(this.config.theme.fg("accent", t("review.heading", REVIEW_HEADING))), 1, 0),
+-			new Spacer(1),
+-		];
++	headingRows(width: number): string[] {
++		return [...textRows(this.config.theme.bold(this.config.theme.fg("accent", t("review.heading", REVIEW_HEADING))), width), ""];
+ 	}
+ 
+-	bodyComponent(state: DialogState): Component {
+-		const c = new Container();
++	bodyRows(width: number, state: DialogState): string[] {
++		const out: string[] = [];
+ 		for (let i = 0; i < this.config.questions.length; i++) {
+-			const q = this.config.questions[i];
+-			const a = state.answers.get(i);
+-			if (!a) continue;
+-			const label = q.header && q.header.length > 0 ? q.header : `Q${i + 1}`;
+-			const answerText = formatAnswerScalar(a, "summary");
+-			c.addChild(new Text(this.config.theme.fg("muted", ` ● ${label}`), 1, 0));
+-			c.addChild(
+-				new Text(`   ${this.config.theme.fg("muted", "→")} ${this.config.theme.fg("text", answerText)}`, 1, 0),
++			const q = this.config.questions[i]!;
++			const answer = state.answers.get(i);
++			if (!answer) continue;
++			const label = q.header || `Q${i + 1}`;
++			out.push(
++				...textRows(this.config.theme.fg("muted", ` ● ${label}`), width),
++				...textRows(`   ${this.config.theme.fg("muted", "→")} ${this.config.theme.fg("text", formatAnswerScalar(answer, "summary"))}`, width),
+ 			);
+-			if (a.notes && a.notes.length > 0) {
+-				c.addChild(new Text(this.config.theme.fg("dim", `     notes: ${a.notes}`), 1, 0));
+-			}
++			if (answer.notes) out.push(...textRows(this.config.theme.fg("dim", `     notes: ${answer.notes}`), width));
+ 		}
+-		// Committed global note (#182) as a review entry — pressing `n` gets visible
+-		// feedback and the note is reviewable before submit. Same presence predicate as
+-		// the reducer's doneFor lift. Hidden while the editor is open: the midRows editor
+-		// (seeded with this text) is the live surface then, and a stale copy above it
+-		// would read as a second note.
+ 		const globalNote = state.notesByTab.get(this.config.questions.length);
+-		if (!state.notesVisible && globalNote && globalNote.length > 0) {
+-			c.addChild(new Text(this.config.theme.fg("muted", ` ● ${t("review.note_label", REVIEW_NOTE_LABEL)}`), 1, 0));
+-			c.addChild(
+-				new Text(`   ${this.config.theme.fg("muted", "→")} ${this.config.theme.fg("text", globalNote)}`, 1, 0),
++		if (!state.notesVisible && globalNote) {
++			out.push(
++				...textRows(this.config.theme.fg("muted", ` ● ${t("review.note_label", REVIEW_NOTE_LABEL)}`), width),
++				...textRows(`   ${this.config.theme.fg("muted", "→")} ${this.config.theme.fg("text", globalNote)}`, width),
+ 			);
+ 		}
+-		return c;
++		return out;
+ 	}
+ 
+-	bodyHeight(width: number, state: DialogState): number {
+-		return this.bodyComponent(state).render(width).length;
++	bodyHeight(_width: number, renderedHeight: number): number {
++		return renderedHeight;
+ 	}
+ 
+-	midRows(state: DialogState): Component[] {
+-		// notesVisible-gated mirror of QuestionTabStrategy.midRows: while the global-note
+-		// editor is open, the shared notesInput mounts below the answer summary under its
+-		// own header. The pseudo-index draft (notesByTab[questions.length]) is reducer-owned
+-		// state; the strategy only renders.
+-		if (!state.notesVisible) return [];
+-		return [
+-			new Text(this.config.theme.fg("muted", t("notes.global_header", GLOBAL_NOTES_HEADER)), 1, 0),
+-			this.config.notesInput,
+-			new Spacer(1),
+-		];
++	midRows(width: number, state: DialogState): string[] {
++		return state.notesVisible
++			? notesRows(width, this.config.theme, t("notes.global_header", GLOBAL_NOTES_HEADER), this.config.notesInput)
++			: [];
+ 	}
+-
+-	footerRows(state: DialogState): Component[] {
++	footerRows(width: number, state: DialogState): string[] {
+ 		const missing: string[] = [];
+ 		for (let i = 0; i < this.config.questions.length; i++) {
+ 			const q = this.config.questions[i];
+@@ -243,21 +189,13 @@ export class SubmitTabStrategy implements TabContentStrategy {
+ 						"warning",
+ 						`${t("review.incomplete", INCOMPLETE_WARNING_PREFIX)} ${missing.join(", ")}`,
+ 					);
+-		const out: Component[] = [new Spacer(1), new Text(promptText, 1, 0)];
+-		if (this.config.submitPicker) {
+-			out.push(this.config.submitPicker);
+-		} else {
+-			// Padding when the picker isn't wired — keeps rendered row count at footerRowCount=5.
+-			out.push(new Spacer(1));
+-			out.push(new Spacer(1));
+-		}
+-		// Bottom key-hint row, mirroring QuestionTabStrategy's footer idiom (one dim
+-		// `·`-joined line below everything) — the prompt reads straight into its picker
+-		// with no hint wedged between them. Always present so footerRowCount stays
+-		// exactly 5. OneLineClippedText (not pi-tui Text) — a wrapped hint would inflate
+-		// the footer past footerRowCount and desync the chrome's cross-tab height math.
+-		out.push(new OneLineClippedText(this.config.theme.fg("dim", buildSubmitHintText(state)), 1));
+-		return out;
++		const hint = buildSubmitHintText(state, this.config.collapseKey);
++		return [
++			"",
++			...textRows(promptText, width),
++			...(this.config.submitPicker?.render(width) ?? ["", ""]),
++			` ${this.config.theme.fg("dim", truncate(hint, width - 1))}`,
++		];
+ 	}
+ 
+ 	focusedItemRowRange(_width: number, _state: DialogState): [number, number] | undefined {
+@@ -307,10 +245,13 @@ export function buildHintText(
+  * open the note part drops (the editor is the affordance then) and the Shift+Enter
+  * newline hint is appended after cancel, mirroring the question tabs' notes-open shape.
+  */
+-export function buildSubmitHintText(state: DialogState): string {
++export function buildSubmitHintText(state: DialogState, collapseKey = COLLAPSE_KEY_OFF): string {
+ 	const parts: string[] = [t("hint.enter", HINT_PART_ENTER), t("hint.navigate", HINT_PART_NAV)];
+ 	if (!state.notesVisible) parts.push(t("review.global_hint", REVIEW_GLOBAL_HINT));
+ 	parts.push(t("hint.cancel", HINT_PART_CANCEL));
++	if (collapseKey !== COLLAPSE_KEY_OFF) {
++		parts.push(t("hint.collapse", HINT_PART_COLLAPSE_TEMPLATE).replace(KEY_PLACEHOLDER, formatKeySpecForDisplay(collapseKey)));
++	}
+ 	if (state.notesVisible) parts.push(t("hint.newline", HINT_PART_NEW_LINE));
+ 	return parts.join(" · ");
+ }

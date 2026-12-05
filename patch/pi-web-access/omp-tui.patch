@@ -1,0 +1,389 @@
+diff --git a/gemini-search.ts b/gemini-search.ts
+index 83b1282..064d610 100644
+--- a/gemini-search.ts
++++ b/gemini-search.ts
+@@ -1,5 +1,5 @@
+ import { existsSync, readFileSync } from "node:fs";
+-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import { activityMonitor } from "./activity.ts";
+ import { CredentialResolutionError } from "./credential-source.ts";
+ import { getApiKey, getVersionedApiBase, fetchGeminiApi, isGatewayConfigured, isGeminiApiAvailable, redactGeminiApiResponse } from "./gemini-api.ts";
+diff --git a/index.ts b/index.ts
+index 90051de..abc503b 100644
+--- a/index.ts
++++ b/index.ts
+@@ -1,5 +1,5 @@
+-import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+-import { Box, Text, truncateToWidth, type KeyId } from "@earendil-works/pi-tui";
++import type { AgentToolResult, ExtensionAPI, ExtensionContext, ExtensionRows, ExtensionTheme, KeyId } from "@oh-my-pi/pi-coding-agent";
++import { padTo, truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
+ import { Type } from "typebox";
+ import { StringEnum, complete, type Api, type ImageContent, type Model, type TextContent } from "@earendil-works/pi-ai/compat";
+ import type { ExtractedContent, ExtractOptions } from "./extract.ts";
+@@ -60,8 +60,6 @@ import {
+ 	type ResearchArtifact,
+ } from "./source-check.ts";
+ 
+-type ExtensionTheme = ExtensionContext["ui"]["theme"];
+-
+ const WEB_SEARCH_CONFIG_PATH = getWebSearchConfigPath();
+ 
+ let extractModulePromise: Promise<typeof import("./extract.ts")> | undefined;
+@@ -78,22 +76,34 @@ function isAbortError(err: unknown): boolean {
+ 	return (err instanceof Error ? err.message : String(err)).toLowerCase().includes("abort");
+ }
+ 
++function textRows(text: string): ExtensionRows {
++	return { render: (width: number) => wrap(text, width) };
++}
++
++function panelRows(text: string, theme: ExtensionTheme, background: "toolSuccessBg" | "toolErrorBg"): ExtensionRows {
++	return {
++		render(width: number) {
++			const inset = width > 2 ? " " : "";
++			return wrap(text, width - inset.length * 2).map(row => theme.bg(background, padTo(inset + row, width)));
++		},
++	};
++}
++
+ /** Shared collapsed/expanded renderer for an error/cancel plan produced by
+  * buildSearchErrorPlan(). Used by every tool renderResult's error branch so
+  * Ctrl+O (app.tools.expand) reveals diagnostics instead of a dead-end single line. */
+ function renderSearchErrorPlan(plan: SearchErrorPlan, expanded: boolean, theme: ExtensionTheme) {
+ 	if (expanded) {
+-		return new Text(plan.expanded.map((l, i) => i === 0 ? theme.fg("error", l) : theme.fg("toolOutput", l)).join("\n"), 0, 0);
++		return textRows(plan.expanded.map((l, i) => i === 0 ? theme.fg("error", l) : theme.fg("toolOutput", l)).join("\n"));
+ 	}
+-	const box = new Box(1, 0, (t) => theme.bg("toolErrorBg", t));
+-	box.addChild(new Text(theme.fg("error", plan.expanded[0]), 0, 0));
++	const lines = [theme.fg("error", plan.expanded[0])];
+ 	for (const line of plan.collapsed) {
+-		box.addChild(new Text(theme.fg("dim", line), 0, 0));
++		lines.push(theme.fg("dim", line));
+ 	}
+ 	if (plan.expandHint) {
+-		box.addChild(new Text(theme.fg("muted", plan.expandHint), 0, 0));
++		lines.push(theme.fg("muted", plan.expandHint));
+ 	}
+-	return box;
++	return panelRows(lines.join("\n"), theme, "toolErrorBg");
+ }
+ 
+ interface WebSearchConfig {
+@@ -748,8 +758,8 @@ function formatEntryLine(
+ 	const typeStr = entry.type === "api" ? "API" : "GET";
+ 	const target =
+ 		entry.type === "api"
+-			? `"${truncateToWidth(entry.query || "", 28, "")}"`
+-			: truncateToWidth(entry.url?.replace(/^https?:\/\//, "") || "", 30, "");
++			? `"${truncate(entry.query || "", 28, "")}"`
++			: truncate(entry.url?.replace(/^https?:\/\//, "") || "", 30, "");
+ 
+ 	const duration = entry.endTime
+ 		? `${((entry.endTime - entry.startTime) / 1000).toFixed(1)}s`
+@@ -1787,19 +1797,19 @@ export default function (pi: ExtensionAPI) {
+ 			});
+ 		},
+ 
+-		renderCall(args, theme) {
++		renderCall(args, _options, theme) {
+ 			const input = args as { query?: unknown; queries?: unknown };
+ 			const rawQueryList: unknown[] = Array.isArray(input.queries)
+ 				? input.queries
+ 				: (input.query !== undefined ? [input.query] : []);
+ 			const queryList = normalizeQueryList(rawQueryList);
+ 			if (queryList.length === 0) {
+-				return new Text(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("error", "(no query)"), 0, 0);
++				return textRows(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("error", "(no query)"));
+ 			}
+ 			if (queryList.length === 1) {
+ 				const q = queryList[0];
+ 				const display = q.length > 60 ? q.slice(0, 57) + "..." : q;
+-				return new Text(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `"${display}"`), 0, 0);
++				return textRows(theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `"${display}"`));
+ 			}
+ 			const lines = [theme.fg("toolTitle", theme.bold("search ")) + theme.fg("accent", `${queryList.length} queries`)];
+ 			for (const q of queryList.slice(0, 5)) {
+@@ -1809,7 +1819,7 @@ export default function (pi: ExtensionAPI) {
+ 			if (queryList.length > 5) {
+ 				lines.push(theme.fg("muted", `  ... and ${queryList.length - 5} more`));
+ 			}
+-			return new Text(lines.join("\n"), 0, 0);
++			return textRows(lines.join("\n"));
+ 		},
+ 
+ 		renderResult(result, { expanded, isPartial }, theme) {
+@@ -1863,7 +1873,7 @@ export default function (pi: ExtensionAPI) {
+ 					const timeout = typeof details?.timeoutSeconds === "number" ? details.timeoutSeconds : undefined;
+ 					const shortcut = typeof details?.shortcut === "string" ? details.shortcut : curateKey;
+ 					lines.push(theme.fg("dim", timeout ? `  auto-submits after ${timeout}s idle; ${shortcut} reopens` : `  ${shortcut} reopens`));
+-					return new Text(lines.join("\n"), 0, 0);
++					return textRows(lines.join("\n"));
+ 				}
+ 				if (details?.phase === "curating" || details?.phase === "waiting-for-approval" || details?.phase === "generating-summary") {
+ 					const phaseText = details?.phase === "generating-summary"
+@@ -1882,18 +1892,18 @@ export default function (pi: ExtensionAPI) {
+ 					} else {
+ 						lines.push(theme.fg("dim", `  ${shortcut} reopens`));
+ 					}
+-					return new Text(lines.join("\n"), 0, 0);
++					return textRows(lines.join("\n"));
+ 				}
+ 				if (details?.phase === "searching") {
+ 					const progress = details?.progress ?? 0;
+ 					const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
+ 					const query = details?.currentQuery || "";
+ 					const display = query.length > 40 ? query.slice(0, 37) + "..." : query;
+-					return new Text(theme.fg("accent", `[${bar}] ${display}`), 0, 0);
++					return textRows(theme.fg("accent", `[${bar}] ${display}`));
+ 				}
+ 				const progress = details?.progress ?? 0;
+ 				const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
+-				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "searching"}`), 0, 0);
++				return textRows(theme.fg("accent", `[${bar}] ${details?.phase || "searching"}`));
+ 			}
+ 
+ 			if (details?.error) {
+@@ -1901,7 +1911,7 @@ export default function (pi: ExtensionAPI) {
+ 				// browser connection state, cancel reason. See render-search-error.ts.
+ 				const plan = buildSearchErrorPlan(details as SearchErrorDetails);
+ 				if (plan) return renderSearchErrorPlan(plan, expanded, theme);
+-				return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
++				return textRows(theme.fg("error", `Error: ${details.error}`));
+ 			}
+ 
+ 			let statusLine: string;
+@@ -1998,26 +2008,20 @@ export default function (pi: ExtensionAPI) {
+ 			const totalLines = lines.length;
+ 
+ 			if (!expanded) {
+-				const box = new Box(1, 0, (t) => theme.bg("toolSuccessBg", t));
+-				box.addChild(new Text(statusLine, 0, 0));
+-
+-				let collapsedLines = 1; // statusLine
++				const collapsed = [statusLine];
+ 				const summaryPreview = details?.summary?.text?.trim() || "";
+ 				if (summaryPreview) {
+ 					const preview = summaryPreview.length > 120 ? summaryPreview.slice(0, 117) + "..." : summaryPreview;
+-					box.addChild(new Text(theme.fg("dim", preview), 0, 0));
+-					collapsedLines++;
++					collapsed.push(theme.fg("dim", preview));
+ 				} else if (details?.curatedQueries?.length) {
+ 					for (const cq of details.curatedQueries.slice(0, 3)) {
+ 						const dq = cq.query.length > 55 ? cq.query.slice(0, 52) + "..." : cq.query;
+ 						const srcCount = cq.sources?.length ?? 0;
+ 						const suffix = cq.error ? theme.fg("error", " (error)") : theme.fg("dim", ` · ${srcCount} sources`);
+-						box.addChild(new Text(theme.fg("accent", `  "${dq}"`) + suffix, 0, 0));
+-						collapsedLines++;
++						collapsed.push(theme.fg("accent", `  "${dq}"`) + suffix);
+ 					}
+ 					if (details.curatedQueries.length > 3) {
+-						box.addChild(new Text(theme.fg("dim", `  ... and ${details.curatedQueries.length - 3} more`), 0, 0));
+-						collapsedLines++;
++						collapsed.push(theme.fg("dim", `  ... and ${details.curatedQueries.length - 3} more`));
+ 					}
+ 				} else {
+ 					const textContent = result.content.find((c) => c.type === "text")?.text || "";
+@@ -2028,18 +2032,17 @@ export default function (pi: ExtensionAPI) {
+ 					const fallbackLine = (firstContentLine?.trim() || "").replace(/\*\*/g, "");
+ 					if (fallbackLine) {
+ 						const preview = fallbackLine.length > 120 ? fallbackLine.slice(0, 117) + "..." : fallbackLine;
+-						box.addChild(new Text(theme.fg("dim", preview), 0, 0));
+-						collapsedLines++;
++						collapsed.push(theme.fg("dim", preview));
+ 					}
+ 				}
+-				const moreLines = Math.max(0, totalLines - collapsedLines);
++				const moreLines = Math.max(0, totalLines - collapsed.length);
+ 				if (moreLines > 0) {
+-					box.addChild(new Text(theme.fg("muted", `\n... (${moreLines} more lines, ${totalLines} total, ctrl+o to expand)`), 0, 0));
++					collapsed.push("", theme.fg("muted", `... (${moreLines} more lines, ${totalLines} total, ctrl+o to expand)`));
+ 				}
+-				return box;
++				return panelRows(collapsed.join("\n"), theme, "toolSuccessBg");
+ 			}
+ 
+-			return new Text(lines.join("\n"), 0, 0);
++			return textRows(lines.join("\n"));
+ 		},
+ 	});
+ 
+@@ -2264,11 +2267,11 @@ export default function (pi: ExtensionAPI) {
+ 			};
+ 		},
+ 
+-		renderCall(args, theme) {
++		renderCall(args, _options, theme) {
+ 			const { url, urls, prompt, timestamp, frames, model } = args as { url?: string; urls?: string[]; prompt?: string; timestamp?: string; frames?: number; model?: string };
+ 			const urlList = urls ?? (url ? [url] : []);
+ 			if (urlList.length === 0) {
+-				return new Text(theme.fg("toolTitle", theme.bold("fetch ")) + theme.fg("error", "(no URL)"), 0, 0);
++				return textRows(theme.fg("toolTitle", theme.bold("fetch ")) + theme.fg("error", "(no URL)"));
+ 			}
+ 			const lines: string[] = [];
+ 			if (urlList.length === 1) {
+@@ -2297,7 +2300,7 @@ export default function (pi: ExtensionAPI) {
+ 			if (model) {
+ 				lines.push(theme.fg("dim", "  model: ") + theme.fg("warning", model));
+ 			}
+-			return new Text(lines.join("\n"), 0, 0);
++			return textRows(lines.join("\n"));
+ 		},
+ 
+ 		renderResult(result, { expanded, isPartial }, theme) {
+@@ -2322,7 +2325,7 @@ export default function (pi: ExtensionAPI) {
+ 			if (isPartial) {
+ 				const progress = details?.progress ?? 0;
+ 				const bar = "\u2588".repeat(Math.floor(progress * 10)) + "\u2591".repeat(10 - Math.floor(progress * 10));
+-				return new Text(theme.fg("accent", `[${bar}] ${details?.phase || "fetching"}`), 0, 0);
++				return textRows(theme.fg("accent", `[${bar}] ${details?.phase || "fetching"}`));
+ 			}
+ 
+ 			if (details?.error) {
+@@ -2338,7 +2341,7 @@ export default function (pi: ExtensionAPI) {
+ 				}
+ 				const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras });
+ 				if (plan) return renderSearchErrorPlan(plan, expanded, theme);
+-				return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
++				return textRows(theme.fg("error", `Error: ${details.error}`));
+ 			}
+ 
+ 			if (details?.urlCount === 1) {
+@@ -2359,7 +2362,7 @@ export default function (pi: ExtensionAPI) {
+ 				const textContent = result.content.find((c) => c.type === "text")?.text || "";
+ 				if (!expanded) {
+ 					const brief = textContent.length > 200 ? textContent.slice(0, 200) + "..." : textContent;
+-					return new Text(statusLine + "\n" + theme.fg("dim", brief), 0, 0);
++					return textRows(statusLine + "\n" + theme.fg("dim", brief));
+ 				}
+ 				const lines = [statusLine];
+ 				if (details?.prompt) {
+@@ -2374,17 +2377,17 @@ export default function (pi: ExtensionAPI) {
+ 				}
+ 				const preview = textContent.length > 500 ? textContent.slice(0, 500) + "..." : textContent;
+ 				lines.push(theme.fg("dim", preview));
+-				return new Text(lines.join("\n"), 0, 0);
++				return textRows(lines.join("\n"));
+ 			}
+ 
+ 			const countColor = (details?.successful ?? 0) > 0 ? "success" : "error";
+ 			const statusLine = theme.fg(countColor, `${details?.successful}/${details?.urlCount} URLs`) + theme.fg("muted", " (content stored)");
+ 			if (!expanded) {
+-				return new Text(statusLine, 0, 0);
++				return textRows(statusLine);
+ 			}
+ 			const textContent = result.content.find((c) => c.type === "text")?.text || "";
+ 			const preview = textContent.length > 500 ? textContent.slice(0, 500) + "..." : textContent;
+-			return new Text(statusLine + "\n" + theme.fg("dim", preview), 0, 0);
++			return textRows(statusLine + "\n" + theme.fg("dim", preview));
+ 		},
+ 	});
+ 
+@@ -2574,9 +2577,9 @@ export default function (pi: ExtensionAPI) {
+ 			};
+ 		},
+ 
+-		renderCall(args, theme) {
++		renderCall(args, _options, theme) {
+ 			const { responseId, query, queryIndex, url, urlIndex, offset } = args as {
+-				responseId: string;
++				responseId?: string;
+ 				query?: string;
+ 				queryIndex?: number;
+ 				url?: string;
+@@ -2589,7 +2592,7 @@ export default function (pi: ExtensionAPI) {
+ 			else if (url) target = url.length > 30 ? url.slice(0, 27) + "..." : url;
+ 			else if (urlIndex !== undefined) target = `urlIndex=${urlIndex}`;
+ 			if (offset !== undefined) target += target ? ` @ ${offset}` : `offset=${offset}`;
+-			return new Text(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || responseId.slice(0, 8)), 0, 0);
++			return textRows(theme.fg("toolTitle", theme.bold("get_content ")) + theme.fg("accent", target || responseId?.slice(0, 8) || ""));
+ 		},
+ 
+ 		renderResult(result, { expanded }, theme) {
+@@ -2612,7 +2615,7 @@ export default function (pi: ExtensionAPI) {
+ 				else if (details.title) extras.push(`resource: ${details.title}`);
+ 				const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras });
+ 				if (plan) return renderSearchErrorPlan(plan, expanded, theme);
+-				return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
++				return textRows(theme.fg("error", `Error: ${details.error}`));
+ 			}
+ 
+ 			let statusLine: string;
+@@ -2629,12 +2632,12 @@ export default function (pi: ExtensionAPI) {
+ 			}
+ 
+ 			if (!expanded) {
+-				return new Text(statusLine, 0, 0);
++				return textRows(statusLine);
+ 			}
+ 
+ 			const textContent = result.content.find((c) => c.type === "text")?.text || "";
+ 			const preview = textContent.length > 500 ? textContent.slice(0, 500) + "..." : textContent;
+-			return new Text(statusLine + "\n" + theme.fg("dim", preview), 0, 0);
++			return textRows(statusLine + "\n" + theme.fg("dim", preview));
+ 		},
+ 	});
+ 
+diff --git a/openai-search.ts b/openai-search.ts
+index f562f57..995611d 100644
+--- a/openai-search.ts
++++ b/openai-search.ts
+@@ -1,5 +1,5 @@
+ import { existsSync, readFileSync } from "node:fs";
+-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import { activityMonitor } from "./activity.ts";
+ import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
+ import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+diff --git a/package.json b/package.json
+index a0062e7..4ae5c81 100644
+--- a/package.json
++++ b/package.json
+@@ -54,8 +54,7 @@
+   },
+   "peerDependencies": {
+     "@earendil-works/pi-ai": "*",
+-    "@earendil-works/pi-coding-agent": "*",
+-    "@earendil-works/pi-tui": "*"
++    "@earendil-works/pi-coding-agent": "*"
+   },
+   "pi": {
+     "extensions": [
+diff --git a/render-search-error.ts b/render-search-error.ts
+index b6b786d..657e67a 100644
+--- a/render-search-error.ts
++++ b/render-search-error.ts
+@@ -8,9 +8,8 @@
+  * gathered before the cancel, so even an expandable view would have nothing to show.
+  *
+  * This module is the single source of truth for the error/cancel render PLAN
+- * (plain strings, no theme/ANSI), so it is unit-testable without pi's runtime
+- * (@mariozechner/pi-tui Text/Box). index.ts.renderResult delegates to it and only
+- * applies theme colors + creates Text/Box components.
++ * (plain strings, no theme/ANSI), so it is unit-testable without the TUI runtime.
++ * The tool renderer applies theme colors and lays out the rows.
+  *
+  * Contract for callers:
+  *   const plan = buildSearchErrorPlan(details);
+diff --git a/storage.ts b/storage.ts
+index 73939e1..ce92eae 100644
+--- a/storage.ts
++++ b/storage.ts
+@@ -1,4 +1,4 @@
+-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import type { ExtractedContent } from "./extract.ts";
+ import type { SearchResult } from "./perplexity.ts";
+ 
+diff --git a/summary-review.ts b/summary-review.ts
+index 32523f6..2a1952a 100644
+--- a/summary-review.ts
++++ b/summary-review.ts
+@@ -1,5 +1,5 @@
+ import { complete, type Api, type Message, type Model } from "@earendil-works/pi-ai/compat";
+-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
++import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+ import { loadEnabledModelPatterns, modelMatchesEnabledPatterns } from "./summary-model-scope.ts";
+ import type { QueryResultData } from "./storage.ts";
+ 
