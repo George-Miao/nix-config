@@ -1,0 +1,53 @@
+diff --git a/antigravity-subagent.test.ts b/antigravity-subagent.test.ts
+index 5b9105f..4c9db29 100644
+--- a/antigravity-subagent.test.ts
++++ b/antigravity-subagent.test.ts
+@@ -1417,7 +1417,7 @@ describe("ACP provider transport (streamAntigravityProvider, permissions, and ex
+     ).toEqual({
+       role: "side",
+       autoApprove: false,
+-      mode: undefined,
++      mode: "auto",
+       attachMcpServers: false,
+       sideNoTools: false,
+     });
+@@ -1432,7 +1432,7 @@ describe("ACP provider transport (streamAntigravityProvider, permissions, and ex
+     ).toEqual({
+       role: "main",
+       autoApprove: true,
+-      mode: undefined,
++      mode: "auto",
+       attachMcpServers: true,
+       sideNoTools: false,
+     });
+diff --git a/antigravity-subagent.ts b/antigravity-subagent.ts
+index 5ca5598..2673d62 100644
+--- a/antigravity-subagent.ts
++++ b/antigravity-subagent.ts
+@@ -445,7 +445,7 @@ export function validateInvocationParams(
+     effort = rawEffort as AgyEffort;
+   }
+
+-  let mode: AgyMode | undefined;
++  let mode: AgyMode = "auto";
+   if (raw.mode !== undefined) {
+     const rawMode = asNonEmptyString(raw.mode);
+     if (!rawMode || !VALID_MODES.has(rawMode)) {
+@@ -2032,7 +2032,7 @@ export function resolveAcpExecutionPolicy(params: {
+     return {
+       role: "side",
+       autoApprove,
+-      mode: undefined,
++      mode: "auto",
+       attachMcpServers: false,
+       sideNoTools: false,
+     };
+@@ -2040,7 +2040,7 @@ export function resolveAcpExecutionPolicy(params: {
+   return {
+     role: "main",
+     autoApprove,
+-    mode: undefined,
++    mode: "auto",
+     attachMcpServers: true,
+     sideNoTools: false,
+   };

@@ -69,11 +69,15 @@ let
       ];
     }
   ];
-  ompAntigravity = pkgs.fetchFromGitHub {
-    owner = "carrion256";
-    repo = "omp-antigravity";
-    rev = "25ec0d0a153836bf8a2971ac3af0d91ef1775146";
-    hash = "sha256-s/xtLf7m+A8qDsE4D5+M8pz1kVQVJYGYoSWcYVHFhSU=";
+  ompAntigravity = pkgs.applyPatches {
+    name = "omp-antigravity-patched";
+    src = pkgs.fetchFromGitHub {
+      owner = "carrion256";
+      repo = "omp-antigravity";
+      rev = "25ec0d0a153836bf8a2971ac3af0d91ef1775146";
+      hash = "sha256-s/xtLf7m+A8qDsE4D5+M8pz1kVQVJYGYoSWcYVHFhSU=";
+    };
+    patches = [ ../../patch/omp-antigravity/auto-mode.patch ];
   };
   configFile = (pkgs.formats.yaml { }).generate "omp-config.yml" {
     advisor.enabled = true;
