@@ -1,7 +1,7 @@
 { pkgs, config, ... }:
 {
   environment.systemPackages = [
-    pkgs.nvtopPackages.nvidia
+    pkgs.nvtop
   ];
   hardware = {
     graphics.enable = true;
