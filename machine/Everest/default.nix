@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   unit,
@@ -64,6 +65,11 @@
   system.stateVersion = "24.05";
 
   networking.hostName = "Everest";
+
+  services.netbird.clients.default.config.DisableDNS = false;
+  systemd.services.netbird.restartTriggers = [
+    config.environment.etc."netbird/config.d/50-nixos.json".source
+  ];
 
   boot = {
     loader = {
