@@ -239,9 +239,15 @@ in
       # read-only store links. Keep runtime edits except the Nix-owned default/advisor roles.
       ".omp/agent/config.yml".enable = false;
       ".omp/agent/lsp.json".source = lspFile;
-      ".omp/agent/mcp.json" = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+      ".omp/agent/mcp.json" = {
         text = builtins.toJSON {
           mcpServers = {
+            cloudflare-api = {
+              type = "http";
+              url = "https://mcp.cloudflare.com/mcp";
+            };
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             computer-use-linux = {
               command = lib.getExe computerUseLinux;
               args = [ "mcp" ];
