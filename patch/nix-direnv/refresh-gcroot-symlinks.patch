@@ -1,0 +1,23 @@
+diff --git a/direnvrc b/direnvrc
+--- a/direnvrc
++++ b/direnvrc
+@@ -215,10 +215,16 @@
+ _nix_refresh_gcroots() {
+   # Use touch to update all symlinks' timestamps to prevent nh
+   # from garbage collecting the frequently used direnv environment.
+-  local layout_dir
++  local layout_dir path
++  local -a roots=()
+   layout_dir=$(direnv_layout_dir)
+-
++
+-  if ! touch -h "${layout_dir}"/flake-profile-* "${layout_dir}"/flake-inputs/* "${layout_dir}"/nix-profile-* 2>/dev/null; then
++  for path in "${layout_dir}"/flake-profile-* "${layout_dir}"/flake-inputs/* "${layout_dir}"/nix-profile-*; do
++    if [[ -L $path ]]; then
++      roots+=("$path")
++    fi
++  done
++  if (( ${#roots[@]} )) && ! touch -h -- "${roots[@]}" 2>/dev/null; then
+     _nix_direnv_warning "could not refresh gcroots; layout directory may be read-only"
+   fi
+ }
