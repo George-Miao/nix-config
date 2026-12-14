@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  osConfig,
   pkgs,
   ...
 }:
@@ -34,6 +35,7 @@ let
     '';
     inherit (pkgs.computer-use-linux) meta;
   };
+  cloudflareToken = osConfig.sops.secrets."cloudflare/token" or null;
   firefoxMcp = pkgs.writeShellApplication {
     name = "omp-firefox-mcp";
     runtimeInputs = [
@@ -245,6 +247,9 @@ in
             cloudflare-api = {
               type = "http";
               url = "https://mcp.cloudflare.com/mcp";
+            }
+            // lib.optionalAttrs (cloudflareToken != null && cloudflareToken.owner == config.home.username) {
+              headers.Authorization = "!${pkgs.gnused}/bin/sed 's/^/Bearer /' ${lib.escapeShellArg cloudflareToken.path}";
             };
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
