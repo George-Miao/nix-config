@@ -50,6 +50,7 @@
       dates = [ "03:45" ];
     };
   };
+  services.journald.settings.Journal.SystemMaxUse = "1G";
   systemd.services.nix-daemon.serviceConfig.Nice = 5;
   environment = {
     localBinInPath = true;
