@@ -8,6 +8,7 @@
       defaultFonts = {
         emoji = [ "Noto Color Emoji" ];
         monospace = [
+          "CaskaydiaCove Nerd Font Mono"
           "Cascadia Code"
           "Caskaydia Cove"
           "Source Han Sans"
