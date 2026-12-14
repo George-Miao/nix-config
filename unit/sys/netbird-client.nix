@@ -1,30 +1,45 @@
 {
+  config,
+  lib,
   pkgs,
-  secrets,
   ...
 }:
 let
-  env = {
-    NB_MANAGEMENT_SERVER = secrets.netbird.domain;
-    NB_ADMIN_SERVER = secrets.netbird.domain;
-    NB_SETUP_KEY = secrets.netbird.setup_key;
-    NB_ALLOW_SERVER_SSH = "true";
-  };
+  envFile = config.sops.templates."netbird.env".path;
 in
 {
+  sops.templates."netbird.env" = {
+    content = ''
+      NB_MANAGEMENT_SERVER=${config.sops.placeholder."netbird/domain"}
+      NB_ADMIN_SERVER=${config.sops.placeholder."netbird/domain"}
+    '';
+    restartUnits = [ "netbird.service" ];
+  };
+  sops.secrets."netbird/domain".sopsFile = ../../sops/linux.json;
+  sops.secrets."netbird/setup_key" = {
+    sopsFile = ../../sops/linux.json;
+    restartUnits = [ "netbird-login.service" ];
+  };
+
   services.netbird = {
     enable = true;
     ui.enable = true;
-    tunnels.default = {
-      environment = env;
-    };
     clients.default = {
-      environment = env;
+      environment.NB_ALLOW_SERVER_SSH = "true";
       autoStart = true;
+      login = {
+        enable = true;
+        setupKeyFile = config.sops.secrets."netbird/setup_key".path;
+      };
     };
   };
+  systemd.services.netbird = {
+    serviceConfig.EnvironmentFile = envFile;
+    # The upstream pre-start script prints a diff of the private client config.
+    preStart = lib.mkBefore "exec >/dev/null";
+  };
+  systemd.services.netbird-login.serviceConfig.EnvironmentFile = envFile;
   home-manager.users.pop.programs.zsh.initContent = ''
     source <(${pkgs.netbird}/bin/netbird completion zsh)
   '';
-  systemd.services.netbird.environment = env;
 }

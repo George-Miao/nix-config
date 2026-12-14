@@ -1,21 +1,14 @@
 target:
 {
+  config,
   pkgs,
   lib,
-  secrets,
   ...
 }:
 let
-  config = builtins.toFile "rclone.conf" ''
-    [zurg]
-    type = webdav
-    url = ${secrets.zurg.webdav}
-    vendor = other
-    pacer_min_sleep = 0
-  '';
   cmd = lib.strings.concatMapStrings (x: " " + x) [
     "${pkgs.rclone}/bin/rclone"
-    "--config=${config}"
+    "--config=${config.sops.templates."zurg-rclone.conf".path}"
     "mount"
     "zurg:"
     target
@@ -29,6 +22,18 @@ let
   ];
 in
 {
+  sops.secrets."zurg/webdav".sopsFile = ../../sops/yul.json;
+  sops.templates."zurg-rclone.conf" = {
+    content = ''
+      [zurg]
+      type = webdav
+      url = ${config.sops.placeholder."zurg/webdav"}
+      vendor = other
+      pacer_min_sleep = 0
+    '';
+    restartUnits = [ "zurg_rclone.service" ];
+  };
+
   systemd.services.zurg_rclone = {
     description = "Rclone service for zurg";
     requires = [ "network-online.target" ];

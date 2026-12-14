@@ -4,27 +4,41 @@
   webui ? true,
   port ? 8080,
 }:
-{ lib, secrets, ... }:
+{ config, lib, ... }:
+let
+  keys = [
+    "cloudpd/username"
+    "smtp/host"
+    "smtp/password"
+    "smtp/username"
+  ];
+in
 {
+  sops.secrets = lib.genAttrs keys (_: {
+    sopsFile = ../../sops/other.json;
+    restartUnits = [ "${config.virtualisation.oci-containers.backend}-cloudpd.service" ];
+  });
   virtualisation.oci-containers.containers.cloudpd = {
     image = "icloudpd/icloudpd:latest";
     environment = {
       TZ = "America/New_York";
     };
-    volumes = [ "${mount}:/data" ];
+    volumes = [
+      "${mount}:/data"
+    ]
+    ++ map (key: "${config.sops.secrets.${key}.path}:/run/credentials/${key}:ro") keys;
     ports = lib.optional webui "${builtins.toString port}:8080";
+    entrypoint = "/bin/sh";
     cmd = lib.flatten [
+      "-ec"
+      ''
+        exec /app/icloudpd --directory /data \
+          --username "$(cat /run/credentials/cloudpd/username)" \
+          --smtp-host "$(cat /run/credentials/smtp/host)" \
+          --smtp-password "$(cat /run/credentials/smtp/password)" \
+          --smtp-username "$(cat /run/credentials/smtp/username)" "$@"
+      ''
       "icloudpd"
-      "--directory"
-      "/data"
-      "--username"
-      "${secrets.cloudpd.username}"
-      "--smtp-host"
-      "${secrets.smtp.host}"
-      "--smtp-password"
-      "${secrets.smtp.password}"
-      "--smtp-username"
-      "${secrets.smtp.username}"
       "--notification-email"
       "gm@miao.dev"
       "--notification-email-from"

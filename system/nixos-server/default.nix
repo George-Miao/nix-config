@@ -6,6 +6,7 @@
   imports = [
     ../shared
     ../shared/nixos.nix
+    (import ../shared/sops.nix { desktop = false; })
     unit.sys.sshd
   ];
 

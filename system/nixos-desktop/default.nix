@@ -1,6 +1,7 @@
 {
   pkgs,
   unit,
+  util,
   ...
 }:
 let
@@ -31,6 +32,7 @@ in
   imports = with unit.sys; [
     ../shared
     ../shared/nixos.nix
+    (import ../shared/sops.nix { desktop = true; })
     ./fonts.nix
     ./xdg.nix
 
@@ -53,7 +55,7 @@ in
 
   environment = {
     systemPackages = with pkgs; [
-      (import ../../lib/mk-apply.nix {
+      (util.mk-apply {
         inherit pkgs;
         name = "rb";
         rebuildCommand = "nixos-rebuild switch";

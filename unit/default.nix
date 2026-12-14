@@ -77,7 +77,8 @@ rec {
           xdg-utils
           htop
           file
-          git-crypt
+          sops
+          age
           openssl
           bat
           vim
@@ -92,7 +93,7 @@ rec {
 
     # List of packages used for local environment, include nixos and darwin
     local =
-      { pkgs, ... }:
+      { pkgs, util, ... }:
       {
         imports = with home; [
           zellij
@@ -127,6 +128,7 @@ rec {
         };
 
         home.packages = with pkgs; [
+          (util.age-plugin-yubikey pkgs)
           antigravity-cli
           colima
           bitwarden-cli

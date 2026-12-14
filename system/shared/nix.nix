@@ -1,5 +1,9 @@
-{ inputs, secrets, ... }:
+{ inputs, config, ... }:
 {
+  sops.templates."nix-access-tokens.conf" = {
+    owner = "pop";
+    content = "access-tokens = github.com=${config.sops.placeholder."github/oauth_token"}\n";
+  };
   nixpkgs.config = {
     problems.handlers = {
       nvidia-x11.broken = "ignore"; # or "ignore"
@@ -8,6 +12,7 @@
 
   nix = {
     registry.nixpkgs.flake = inputs.nixpkgs;
+    extraOptions = "!include ${config.sops.templates."nix-access-tokens.conf".path}";
     settings = {
       download-buffer-size = 4294967296;
       experimental-features = [
@@ -26,7 +31,6 @@
       trusted-public-keys = [
         "zed.cachix.org-1:/pHQ6dpMsAZk2DiP4WCL0p9YDNKWj2Q5FL20bNmw1cU="
       ];
-      access-tokens = "github.com=${secrets.github.oauth_token}";
     };
     gc = {
       automatic = true;

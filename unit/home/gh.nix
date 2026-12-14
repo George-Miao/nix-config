@@ -1,27 +1,7 @@
-{ secrets, ... }:
+{ config, osConfig, ... }:
 {
-  programs.gh = {
-    enable = true;
-  };
-
-  xdg.configFile.gh-hosts =
-    let
-      github = secrets.github;
-    in
-    {
-      recursive = true;
-      target = "gh/hosts.yml";
-      text = builtins.toJSON {
-        "github.com" = {
-          users = {
-            "${github.user}" = {
-              oauth_token = github.oauth_token;
-            };
-          };
-          git_protocol = "https";
-          oauth_token = github.oauth_token;
-          user = github.user;
-        };
-      };
-    };
+  programs.gh.enable = true;
+  xdg.configFile."gh/hosts.yml".source =
+    config.lib.file.mkOutOfStoreSymlink
+      osConfig.sops.templates."gh-hosts.yml".path;
 }

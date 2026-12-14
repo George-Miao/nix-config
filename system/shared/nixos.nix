@@ -1,7 +1,7 @@
 {
   pkgs,
   unit,
-  secrets,
+  config,
   consts,
   ...
 }:
@@ -13,6 +13,11 @@
   home-manager.backupFileExtension = "bkup";
   documentation.dev.enable = true;
   boot.initrd.systemd.dbus.enable = true;
+
+  sops.secrets."user/password_hash" = {
+    sopsFile = ../../sops/linux.json;
+    neededForUsers = true;
+  };
 
   users.users = {
     root = {
@@ -28,7 +33,7 @@
         "tty"
       ];
       isNormalUser = true;
-      password = secrets.user.password;
+      hashedPasswordFile = config.sops.secrets."user/password_hash".path;
       openssh.authorizedKeys.keys = [
         consts.ssh
       ];

@@ -1,7 +1,8 @@
 {
   lib,
   pkgs,
-  secrets,
+  config,
+  util,
   ...
 }:
 let
@@ -10,131 +11,22 @@ let
   hostname = "bt-lux.miao.dev";
   zoneName = "miao.dev";
   tunnelName = "lux-qbittorrent";
-  tunnelSetup = pkgs.writeShellApplication {
-    name = "setup-qbittorrent-cloudflare-tunnel";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.curl
-      pkgs.jq
-    ];
-    text = ''
-      api="''${CLOUDFLARE_API_URL:-https://api.cloudflare.com/client/v4}"
-      auth_header="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
-
-      check_response() {
-        if ! jq -e '.success == true' >/dev/null <<< "$1"; then
-          jq -c '.errors' <<< "$1" >&2
-          exit 1
-        fi
-      }
-
-      tunnels="$(
-        curl --silent --show-error --fail-with-body \
-          --header "$auth_header" \
-          "$api/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel?name=${tunnelName}&is_deleted=false"
-      )"
-      check_response "$tunnels"
-      tunnel_id="$(jq -r '.result[0].id // empty' <<< "$tunnels")"
-
-      if [[ -z "$tunnel_id" ]]; then
-        tunnel="$(
-          curl --silent --show-error --fail-with-body \
-            --request POST \
-            --header "$auth_header" \
-            --json '${
-              builtins.toJSON {
-                name = tunnelName;
-                config_src = "cloudflare";
-              }
-            }' \
-            "$api/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel"
-        )"
-        check_response "$tunnel"
-        tunnel_id="$(jq -er '.result.id' <<< "$tunnel")"
-      fi
-
-      tunnel_config="$(
-        jq -cn \
-          --arg hostname '${hostname}' \
-          '{
-            config: {
-              ingress: [
-                {
-                  hostname: $hostname,
-                  service: "http://127.0.0.1:${builtins.toString webuiPort}",
-                  originRequest: {}
-                },
-                { service: "http_status:404" }
-              ]
-            }
-          }'
-      )"
-      response="$(
-        curl --silent --show-error --fail-with-body \
-          --request PUT \
-          --header "$auth_header" \
-          --json "$tunnel_config" \
-          "$api/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel_id/configurations"
-      )"
-      check_response "$response"
-
-      zones="$(
-        curl --silent --show-error --fail-with-body \
-          --get \
-          --header "$auth_header" \
-          --data-urlencode 'name=${zoneName}' \
-          "$api/zones"
-      )"
-      check_response "$zones"
-      zone_id="$(jq -er '.result[0].id' <<< "$zones")"
-
-      records="$(
-        curl --silent --show-error --fail-with-body \
-          --get \
-          --header "$auth_header" \
-          --data-urlencode 'name=${hostname}' \
-          "$api/zones/$zone_id/dns_records"
-      )"
-      check_response "$records"
-      record_id="$(jq -r '.result[0].id // empty' <<< "$records")"
-      dns_record="$(
-        jq -cn \
-          --arg name '${hostname}' \
-          --arg content "$tunnel_id.cfargotunnel.com" \
-          '{ type: "CNAME", name: $name, content: $content, proxied: true }'
-      )"
-
-      if [[ -z "$record_id" ]]; then
-        response="$(
-          curl --silent --show-error --fail-with-body \
-            --request POST \
-            --header "$auth_header" \
-            --json "$dns_record" \
-            "$api/zones/$zone_id/dns_records"
-        )"
-      else
-        response="$(
-          curl --silent --show-error --fail-with-body \
-            --request PUT \
-            --header "$auth_header" \
-            --json "$dns_record" \
-            "$api/zones/$zone_id/dns_records/$record_id"
-        )"
-      fi
-      check_response "$response"
-
-      token="$(
-        curl --silent --show-error --fail-with-body \
-          --header "$auth_header" \
-          "$api/accounts/$CLOUDFLARE_ACCOUNT_ID/cfd_tunnel/$tunnel_id/token"
-      )"
-      check_response "$token"
-      umask 077
-      jq -er '.result' <<< "$token" > "$RUNTIME_DIRECTORY/token"
-    '';
+  tunnelSetup = util.mk-cloudflare-tunnel {
+    inherit
+      pkgs
+      tunnelName
+      hostname
+      zoneName
+      ;
+    origin = "http://127.0.0.1:${builtins.toString webuiPort}";
   };
 in
 {
+  sops.secrets = lib.genAttrs [ "cloudflare/account_id" "cloudflare/token" ] (_: {
+    sopsFile = ../../sops/cloudflare.json;
+    restartUnits = [ "cloudflared-qbittorrent-setup.service" ];
+  });
+
   users = {
     groups.cloudflared-qbittorrent = { };
     users.cloudflared-qbittorrent = {
@@ -158,11 +50,11 @@ in
           sleep 1
         done
       '';
-      environment = {
-        CLOUDFLARE_ACCOUNT_ID = secrets.cloudflare.account_id;
-        CLOUDFLARE_API_TOKEN = secrets.cloudflare.token;
-      };
       serviceConfig = {
+        LoadCredential = [
+          "account_id:${config.sops.secrets."cloudflare/account_id".path}"
+          "token:${config.sops.secrets."cloudflare/token".path}"
+        ];
         Type = "oneshot";
         TimeoutStartSec = "90s";
         User = "cloudflared-qbittorrent";

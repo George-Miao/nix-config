@@ -1,4 +1,4 @@
-{ secrets, ... }:
+{ config, osConfig, ... }:
 {
   home.file.cargo_config = {
     target = ".cargo/config.toml";
@@ -8,11 +8,7 @@
     '';
   };
 
-  home.file.cargo_credential = {
-    target = ".cargo/credentials.toml";
-    text = ''
-      [registry]
-      token = "${secrets.cargo.token}"
-    '';
-  };
+  home.file.".cargo/credentials.toml".source =
+    config.lib.file.mkOutOfStoreSymlink
+      osConfig.sops.templates."cargo.toml".path;
 }

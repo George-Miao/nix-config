@@ -2,11 +2,13 @@ username:
 {
   pkgs,
   unit,
+  util,
   ...
 }:
 {
   imports = [
     ../shared
+    (import ../shared/sops.nix { desktop = true; })
     ./fonts.nix
   ];
 
@@ -45,7 +47,7 @@ username:
   };
 
   environment.systemPackages = [
-    (import ../../lib/mk-apply.nix {
+    (util.mk-apply {
       inherit pkgs;
       name = "rb";
       rebuildCommand = "darwin-rebuild switch";

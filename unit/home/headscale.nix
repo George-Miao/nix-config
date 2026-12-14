@@ -1,6 +1,7 @@
 {
   pkgs,
-  secrets,
+  config,
+  osConfig,
   ...
 }:
 {
@@ -8,12 +9,7 @@
     headscale
   ];
 
-  home.file.headscale_config = {
-    target = ".headscale/config.yaml";
-    text = ''
-      cli:
-        address: "${secrets.headscale.address}"
-        api_key: "${secrets.headscale.api_key}"
-    '';
-  };
+  home.file.".headscale/config.yaml".source =
+    config.lib.file.mkOutOfStoreSymlink
+      osConfig.sops.templates."headscale.yaml".path;
 }

@@ -5,6 +5,11 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     nix-kdl.url = "github:Lhcfl/nix-kdl";
 
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -110,18 +115,28 @@
       { ... }:
       with builtins;
       let
-        secrets = import ./secrets/secrets.nix;
         consts = {
           gpg = readFile "${self}/static/gpg.pub";
           ssh = readFile "${self}/static/ssh.pub";
         };
         unit = import ./unit;
+        util =
+          nixpkgs.lib.mapAttrs'
+            (
+              file: _:
+              nixpkgs.lib.nameValuePair (nixpkgs.lib.removeSuffix ".nix" file) (import (./util + "/${file}"))
+            )
+            (
+              nixpkgs.lib.filterAttrs (file: type: type == "regular" && nixpkgs.lib.hasSuffix ".nix" file) (
+                readDir ./util
+              )
+            );
         specialArgs = {
           inherit
             unit
+            util
             inputs
             consts
-            secrets
             ;
         };
         modules = username: [
@@ -157,6 +172,7 @@
             modules = (modules username) ++ [
               machine
               home-manager.darwinModules.home-manager
+              inputs.sops-nix.darwinModules.sops
 
               (import ./system/darwin username)
             ];
@@ -169,6 +185,7 @@
             modules = (modules "pop") ++ [
               machine
               home-manager.nixosModules.home-manager
+              inputs.sops-nix.nixosModules.sops
               vscode-server.nixosModules.default
 
               ./system/nixos-desktop
@@ -182,6 +199,7 @@
             modules = (modules "pop") ++ [
               machine
               home-manager.nixosModules.home-manager
+              inputs.sops-nix.nixosModules.sops
               vscode-server.nixosModules.default
 
               ./system/nixos-server
@@ -233,12 +251,15 @@
             devShells.default = pkgs.mkShell {
               packages = with pkgs; [
                 git-lfs
+                (util.age-plugin-yubikey pkgs)
+                age
+                sops
               ];
             };
             packages = rec {
               default = activate;
 
-              activate = import ./lib/mk-apply.nix {
+              activate = util.mk-apply {
                 inherit pkgs;
                 name = "activate";
                 rebuildCommand =

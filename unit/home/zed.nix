@@ -2,13 +2,41 @@
   config,
   pkgs,
   lib,
-  secrets,
+  osConfig,
   ...
 }:
+let
+  setGitHubToken = pkgs.writeShellApplication {
+    name = "set-zed-github-token";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      settings="$(realpath -- ${lib.escapeShellArg "${config.xdg.configHome}/zed/settings.json"})"
+      tmp="$(mktemp "$settings.XXXXXX")"
+      trap 'rm -f -- "$tmp"' EXIT
+
+      if ! jq -e --rawfile token ${lib.escapeShellArg osConfig.sops.secrets."github/zed_mcp_token".path} '
+        .context_servers["mcp-server-github"].settings.github_personal_access_token = $token
+      ' "$settings" > "$tmp" 2>/dev/null; then
+        echo "Could not set the GitHub MCP token in Zed settings." >&2
+        exit 1
+      fi
+      mv -fT -- "$tmp" "$settings"
+    '';
+  };
+in
 {
   programs.zsh.shellAliases."zed" = "${pkgs.zed-editor}/bin/zeditor";
+  home.sessionVariables.SOPS_EDITOR = "${pkgs.zed-editor}/bin/zeditor --wait";
 
   xdg.configFile."zed/AGENTS.md".text = config.agent.context;
+
+  # Home Manager merges the user's JSON5 settings into writable JSON first.
+  home.activation.zedGitHubToken = lib.hm.dag.entryAfter [ "zedSettingsActivation" ] ''
+    run ${lib.getExe setGitHubToken}
+  '';
 
   programs.zed-editor =
     with builtins;
@@ -35,13 +63,6 @@
         text_rendering_mode = "grayscale";
         buffer_font_fallbacks = [ "Source Han Sans" ];
         format_on_save = "on";
-        context_servers = {
-          mcp-server-github = {
-            settings = {
-              github_personal_access_token = secrets.github.zed_mcp_token;
-            };
-          };
-        };
         agent_servers = {
           codex-acp = {
             type = "registry";
