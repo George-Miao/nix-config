@@ -94,9 +94,7 @@ let
         (n "bind" "esc" [ (n "SwitchToMode" "normal") ])
         (n "bind" "enter" [ (n "SwitchToMode" "normal") ])
       ])
-      (n "shared_except" "locked" "session" [
-        (n "bind" "Super o" [ (n "SwitchToMode" "session") ])
-      ])
+      (n "shared_except" "locked" "session" (bind "Ctrl Alt o" [ (n "SwitchToMode" "session") ]))
       (n "shared_except" "locked" "scroll" (bind "Super s" [ (n "SwitchToMode" "scroll") ]))
       (n "shared_among" "scroll" [
         (n "bind" "up" [ (n "ScrollUp") ])
@@ -113,44 +111,46 @@ let
           (n "SwitchToMode" "normal")
         ])
       ])
-      (n "session" [
-        (n "bind" "Super o" [ (n "SwitchToMode" "normal") ])
-        (n "bind" "a" [
-          (n "LaunchOrFocusPlugin" "zellij:about" [
-            (n "floating" true)
-            (n "move_to_focused_tab" true)
+      (n "session" (
+        (bind "Ctrl Alt o" [ (n "SwitchToMode" "normal") ])
+        ++ [
+          (n "bind" "a" [
+            (n "LaunchOrFocusPlugin" "zellij:about" [
+              (n "floating" true)
+              (n "move_to_focused_tab" true)
+            ])
+            (n "SwitchToMode" "normal")
           ])
-          (n "SwitchToMode" "normal")
-        ])
-        (n "bind" "l" [
-          (n "LaunchOrFocusPlugin" "zellij:layout-manager" [
-            (n "floating" true)
-            (n "move_to_focused_tab" true)
+          (n "bind" "l" [
+            (n "LaunchOrFocusPlugin" "zellij:layout-manager" [
+              (n "floating" true)
+              (n "move_to_focused_tab" true)
+            ])
+            (n "SwitchToMode" "normal")
           ])
-          (n "SwitchToMode" "normal")
-        ])
-        (n "bind" "p" [
-          (n "LaunchOrFocusPlugin" "plugin-manager" [
-            (n "floating" true)
-            (n "move_to_focused_tab" true)
+          (n "bind" "p" [
+            (n "LaunchOrFocusPlugin" "plugin-manager" [
+              (n "floating" true)
+              (n "move_to_focused_tab" true)
+            ])
+            (n "SwitchToMode" "normal")
           ])
-          (n "SwitchToMode" "normal")
-        ])
-        (n "bind" "s" [
-          (n "LaunchOrFocusPlugin" "zellij:share" [
-            (n "floating" true)
-            (n "move_to_focused_tab" true)
+          (n "bind" "s" [
+            (n "LaunchOrFocusPlugin" "zellij:share" [
+              (n "floating" true)
+              (n "move_to_focused_tab" true)
+            ])
+            (n "SwitchToMode" "normal")
           ])
-          (n "SwitchToMode" "normal")
-        ])
-        (n "bind" "w" [
-          (n "LaunchOrFocusPlugin" "session-manager" [
-            (n "floating" true)
-            (n "move_to_focused_tab" true)
+          (n "bind" "w" [
+            (n "LaunchOrFocusPlugin" "session-manager" [
+              (n "floating" true)
+              (n "move_to_focused_tab" true)
+            ])
+            (n "SwitchToMode" "normal")
           ])
-          (n "SwitchToMode" "normal")
-        ])
-      ])
+        ]
+      ))
     ])
   ];
 in
