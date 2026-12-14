@@ -147,14 +147,24 @@ in
     cloudflared-qbittorrent-setup = {
       description = "Provision the qBittorrent Cloudflare tunnel";
       wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
+      after = [
+        "network-online.target"
+        "netbird.service"
+      ];
       before = [ "cloudflared-qbittorrent.service" ];
+      # NetBird starts its DNS resolver after the service becomes active.
+      preStart = ''
+        until ${pkgs.getent}/bin/getent ahosts api.cloudflare.com > /dev/null; do
+          sleep 1
+        done
+      '';
       environment = {
         CLOUDFLARE_ACCOUNT_ID = secrets.cloudflare.account_id;
         CLOUDFLARE_API_TOKEN = secrets.cloudflare.token;
       };
       serviceConfig = {
         Type = "oneshot";
+        TimeoutStartSec = "90s";
         User = "cloudflared-qbittorrent";
         Group = "cloudflared-qbittorrent";
         RuntimeDirectory = "cloudflared-qbittorrent";
