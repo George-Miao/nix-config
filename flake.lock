@@ -636,11 +636,11 @@
         "rust-overlay": "rust-overlay_3"
       },
       "locked": {
-        "lastModified": 1797229185,
-        "narHash": "sha256-8eDPrY76PVKs7m3Q5te3a8T2Oo2ROClDDNBBcqDiEmk=",
+        "lastModified": 1797230104,
+        "narHash": "sha256-IJY1aMC7HWuiheGAZOBGYZczUg8+UfhR4YWbj9o0NAo=",
         "owner": "George-Miao",
         "repo": "tamesu",
-        "rev": "2397f7c9d0f4c6d909b8c94657e43f5a1e0fd3b0",
+        "rev": "cca2b65d1bf490a0755be9725dac32bbc0c7e85b",
         "type": "github"
       },
       "original": {
