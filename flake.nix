@@ -187,17 +187,6 @@
               ./system/nixos-server
             ];
           };
-        mkLinuxService =
-          service:
-          nixpkgs.lib.nixosSystem {
-            system = "x86_64-linux";
-            specialArgs = specialArgs;
-            modules = [
-              service
-
-              machine/ProxmoxLXC
-            ];
-          };
         mkLinuxDeploy =
           node: hostname:
           let
@@ -282,29 +271,16 @@
             Atlas = mkLinuxDesktop machine/Atlas;
             Akan = mkLinuxDesktop machine/Akan;
             Everest = mkLinuxDesktop machine/Everest;
-            Colden = mkLinuxServer machine/Colden;
             LUX = mkLinuxServer machine/LUX;
             HEL = mkLinuxServer machine/HEL;
             YUL = mkLinuxServer machine/YUL;
-            KIX = mkLinuxServer machine/KIX;
-            Forrit = mkLinuxService (
-              unit.sys.forrit {
-                configFile = "/etc/forrit/config.json";
-                port = 8080;
-              }
-            );
           };
 
           darwinConfigurations = {
             Fuji = mkDarwinSystem machine/Fuji "pop";
-            FWLT9207DY = mkDarwinSystem machine/Kong "george.miao";
-            Kong = mkDarwinSystem machine/Kong "george.miao";
-            Marcy = mkDarwinSystem machine/Marcy;
           };
 
           deploy.nodes = {
-            Forrit = mkLinuxDeploy "Forrit" "forrit.syr.vec.sh";
-            Colden = mkLinuxDeploy "Colden" "colden.syr.vec.sh";
             LUX = mkLinuxDeploy "LUX" "lux.vec.sh";
             HEL = mkLinuxDeploy "HEL" "hel.vec.sh";
             YUL = mkLinuxDeploy "YUL" "yul.vec.sh";
