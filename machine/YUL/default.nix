@@ -1,6 +1,7 @@
 {
   modulesPath,
   inputs,
+  pkgs,
   unit,
   ...
 }:
@@ -49,6 +50,13 @@
     };
 
   boot.tmp.cleanOnBoot = true;
+  boot.swraid.mdadmConf =
+    let
+      alert = pkgs.writeShellScript "mdadm-alert" ''
+        exec ${pkgs.util-linux}/bin/logger -t mdadm -p daemon.warning -- "$@"
+      '';
+    in
+    "PROGRAM ${alert}";
   zramSwap.enable = true;
 
   boot.loader = {
