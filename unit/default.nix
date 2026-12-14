@@ -154,6 +154,7 @@ rec {
           deploy-rs
           libiconv
           cargo-release
+          tokei
           dua
           websocat
           jq
