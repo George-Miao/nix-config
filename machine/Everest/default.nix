@@ -3,7 +3,6 @@
   pkgs,
   lib,
   unit,
-  consts,
   inputs,
   ...
 }:
@@ -44,6 +43,7 @@
       rotatrix
       postgresql
       vscode-server
+      zellij-web
       # virtualbox # Wait for https://github.com/NixOS/nixpkgs/pull/512148
 
       niri
