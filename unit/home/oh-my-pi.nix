@@ -167,7 +167,7 @@ let
       ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
         export LD_LIBRARY_PATH=${lib.escapeShellArg linuxAudioLibraryPath}"''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
       ''}
-      exec ${pkgs.omp}/bin/omp "$@"
+      exec ${lib.getExe pkgs.oh-my-pi} "$@"
     '';
   };
   syncPlugins = pkgs.writeShellApplication {

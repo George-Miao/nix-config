@@ -242,11 +242,11 @@
         "vericert": "vericert"
       },
       "locked": {
-        "lastModified": 1795535445,
-        "narHash": "sha256-6imL3D50RtBu/u3drBf48ltdYxl1TmE6MQ4uFfW5PmQ=",
+        "lastModified": 1797136513,
+        "narHash": "sha256-M1Iw+iDXQiLMhuxMkLStKsME+u22a1aFOOjZDfHFAgM=",
         "owner": "George-Miao",
         "repo": "flakes",
-        "rev": "6453706399fa662bbca6c9aef6f73532c28b62fb",
+        "rev": "9e14d2fd7364b20cfafeb48957ce0313fecbc5c6",
         "type": "github"
       },
       "original": {
