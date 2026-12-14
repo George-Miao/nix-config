@@ -44,6 +44,7 @@ let
     (n "pane_frames" false)
     (n "show_startup_tips" false)
     (n "support_kitty_keyboard_protocol" true)
+    (n "web_sharing" "on")
     (n "web_client" [
       (n "font" "monospace")
     ])
