@@ -477,6 +477,19 @@
         "type": "github"
       }
     },
+    "nixpkgs_4": {
+      "locked": {
+        "lastModified": 1797024251,
+        "narHash": "sha256-xAEEzGwcA8fmOi+Ru9FYV3NxOk5dY4TaR9F99weRPB4=",
+        "rev": "5845f98838c97f955775009bea141c8e442b692c",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1140914.5845f98838c9/nixexprs.tar.zst"
+      },
+      "original": {
+        "id": "nixpkgs",
+        "type": "indirect"
+      }
+    },
     "root": {
       "inputs": {
         "community-lib": "community-lib",
@@ -498,6 +511,7 @@
         "nixpkgs": "nixpkgs_3",
         "rust-overlay": "rust-overlay_2",
         "sops-nix": "sops-nix",
+        "tamesu": "tamesu",
         "ts3-noweb": "ts3-noweb",
         "vscode-server": "vscode-server",
         "waydroid-nvidia": "waydroid-nvidia",
@@ -537,6 +551,27 @@
         "owner": "oxalica",
         "repo": "rust-overlay",
         "rev": "89750a2ef1c6a44db9f4251b16c23deffdcfddff",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rust-overlay_3": {
+      "inputs": {
+        "nixpkgs": [
+          "tamesu",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797176844,
+        "narHash": "sha256-1UCh4V8vr2l/OrYeVgwVdDHORYG0XsY0PHi1rqJRqpg=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "620b6d10bec8609fc1978eeab96076a56cbf8221",
         "type": "github"
       },
       "original": {
@@ -592,6 +627,25 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "tamesu": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_4",
+        "rust-overlay": "rust-overlay_3"
+      },
+      "locked": {
+        "lastModified": 1797229185,
+        "narHash": "sha256-8eDPrY76PVKs7m3Q5te3a8T2Oo2ROClDDNBBcqDiEmk=",
+        "owner": "George-Miao",
+        "repo": "tamesu",
+        "rev": "2397f7c9d0f4c6d909b8c94657e43f5a1e0fd3b0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "George-Miao",
+        "repo": "tamesu",
         "type": "github"
       }
     },

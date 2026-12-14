@@ -49,6 +49,7 @@
     };
 
     forrit.url = "github:George-Miao/forrit";
+    tamesu.url = "github:George-Miao/tamesu";
 
     nixos-generators = {
       url = "github:nix-community/nixos-generators";

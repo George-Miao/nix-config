@@ -93,7 +93,12 @@ rec {
 
     # List of packages used for local environment, include nixos and darwin
     local =
-      { pkgs, util, ... }:
+      {
+        pkgs,
+        inputs,
+        util,
+        ...
+      }:
       {
         imports = with home; [
           zellij
@@ -129,6 +134,7 @@ rec {
 
         home.packages = with pkgs; [
           (util.age-plugin-yubikey pkgs)
+          inputs.tamesu.packages.${pkgs.stdenv.hostPlatform.system}.tamesu
           antigravity-cli
           colima
           bitwarden-cli
