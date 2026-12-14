@@ -3,6 +3,10 @@
   system.activationScripts.mkdir-caprover = ''
     mkdir -p /captain
   '';
+  # Docker Swarm manages CapRover after the first installation.
+  systemd.services.docker-caprover.unitConfig.ConditionPathExists =
+    "!/captain/data/config-captain.json";
+
   virtualisation.oci-containers = {
     backend = "docker";
     containers = {
