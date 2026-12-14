@@ -130,7 +130,7 @@ among common Rust libraries.
 
 - Use domain-specific error types in libraries. Make variants semantic, retain
   useful context, implement `Error`, and document error conditions.
-- Use SNAFU when contextual selectors and structured source chains improve the
+- Use [SNAFU](https://crates.io/crates/snafu) when contextual selectors and structured source chains improve the
   domain model. Use simpler standard or existing repository errors when SNAFU
   would add ceremony without information.
 - Reserve `unwrap`, `expect`, and panic for tested invariants, impossible states,
