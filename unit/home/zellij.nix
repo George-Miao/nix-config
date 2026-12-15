@@ -1,5 +1,7 @@
 {
+  config,
   inputs,
+  lib,
   pkgs,
   ...
 }:
@@ -164,8 +166,17 @@ in
   home.packages = [ pkgs.zellij ];
 
   xdg.configFile.zellij = {
-    recursive = true;
     target = "zellij/config.kdl";
     text = kdl.formats.v1 nodes;
+    # Zellij polls mtimes. Store files all have the same timestamp, so notify
+    # running sessions through the themes directory watched by the same poller.
+    onChange =
+      let
+        themes = lib.escapeShellArg "${config.xdg.configHome}/zellij/themes";
+      in
+      ''
+        mkdir -p ${themes}
+        touch ${themes}
+      '';
   };
 }
