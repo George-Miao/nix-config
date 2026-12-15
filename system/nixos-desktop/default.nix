@@ -1,4 +1,6 @@
 {
+  config,
+  lib,
   pkgs,
   unit,
   util,
@@ -65,12 +67,14 @@ in
     ];
   };
 
+  services.gvfs.enable = lib.mkIf config.services.displayManager.noctalia-greeter.enable true;
+
   home-manager.users.pop = {
     imports = with unit; [
       preset.local
       preset.gui
       home.dropbox
-      home.nautilus
+      (if config.services.displayManager.noctalia-greeter.enable then home.luciole else home.nautilus)
       home.plex
     ];
 

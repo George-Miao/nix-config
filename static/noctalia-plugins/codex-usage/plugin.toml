@@ -1,0 +1,8 @@
+id = "pop/codex-usage"
+name = "Codex Usage"
+version = "1.0.0"
+plugin_api = 24
+
+[[widget]]
+id = "usage"
+entry = "widget.luau"

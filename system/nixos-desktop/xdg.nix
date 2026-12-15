@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ config, lib, ... }:
 let
   sourceMimeTypes = [
     "plain"
@@ -32,7 +32,11 @@ let
       mime: if lib.hasInfix "/" mime then mime else "text/${mime}"
     ) sourceMimeTypes) (_: "dev.zed.Zed.desktop")
     // {
-      "inode/directory" = "org.gnome.Nautilus.desktop";
+      "inode/directory" =
+        if config.services.displayManager.noctalia-greeter.enable then
+          "dev.noctalia.luciole.desktop"
+        else
+          "org.gnome.Nautilus.desktop";
       "image/x-sony-arw" = "org.gnome.eog.desktop";
       "image/jpeg" = "org.gnome.eog.desktop";
       "image/png" = "org.gnome.eog.desktop";

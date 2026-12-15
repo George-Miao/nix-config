@@ -1,4 +1,5 @@
 {
+  useNoctalia ? false,
   battery ? false,
   bluetooth ? false,
   brightness ? false,
@@ -30,32 +31,28 @@ let
   });
 in
 {
+  imports = lib.optional useNoctalia inputs.noctalia-greeter.nixosModules.default;
+
+  nix.settings = lib.mkIf useNoctalia {
+    substituters = [ "https://noctalia.cachix.org" ];
+    trusted-public-keys = [ "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4=" ];
+  };
+
   programs.niri = {
     enable = true;
     package = niri;
+    useNautilus = !useNoctalia;
   };
 
-  environment.etc = {
-    "wayland-sessions/steam.desktop" = {
-      text = ''
-        [Desktop Entry]
-        Name=Steam
-        Comment=Wayland session for Steam
-        Exec=${pkgs.gamescope}/bin/gamescope -e -r 240 -- steam -tenfoot -steamos
-        Type=Application
-        DesktopNames=Steam
-      '';
-    };
-    "wayland-sessions/niri.desktop" = {
-      text = ''
-        [Desktop Entry]
-        Name=Niri
-        Comment=Wayland session for Niri
-        Exec=${niri}/bin/niri-session
-        Type=Application
-        DesktopNames=Niri
-      '';
-    };
+  programs.steam.gamescopeSession = {
+    args = [
+      "-r"
+      "240"
+    ];
+    steamArgs = [
+      "-tenfoot"
+      "-steamos"
+    ];
   };
 
   home-manager.users.pop = {
@@ -67,18 +64,20 @@ in
       size = cursorSize;
     };
 
-    imports = with unit.home; [
-      (waybar-niri {
-        inherit
-          battery
-          bluetooth
-          brightness
-          ;
-      })
-      fuzzel
-      swaync
-      wpaperd
-    ];
+    imports =
+      with unit.home;
+      let
+        features = { inherit battery bluetooth brightness; };
+      in
+      if useNoctalia then
+        [ (noctalia features) ]
+      else
+        [
+          (waybar-niri features)
+          fuzzel
+          swaync
+          wpaperd
+        ];
 
     home.packages = with pkgs; [
       qt6.qtwayland
@@ -252,11 +251,18 @@ in
                 (n "Mod+Return" { hotkey-overlay-title = "Open a Terminal: Ghostty"; } [
                   (n "spawn" "ghostty")
                 ])
-                (n "Alt+Space" { hotkey-overlay-title = "Run an Application: fuzzel"; } [
-                  (n "spawn" "fuzzel")
+                (n "Alt+Space" { hotkey-overlay-title = "Run an Application"; } [
+                  (
+                    if useNoctalia then (n "spawn" "noctalia" "msg" "panel-toggle" "launcher") else (n "spawn" "fuzzel")
+                  )
                 ])
                 (n "Mod+V" { hotkey-overlay-title = "Open Clipboard Manager"; } [
-                  (n "spawn-sh" "cliphist list | fuzzel --dmenu | cliphist decode | wl-copy")
+                  (
+                    if useNoctalia then
+                      (n "spawn" "noctalia" "msg" "panel-toggle" "clipboard")
+                    else
+                      (n "spawn-sh" "cliphist list | fuzzel --dmenu | cliphist decode | wl-copy")
+                  )
                 ])
                 (n "Mod+S" { hotkey-overlay-title = "Take a Screenshot of the selected area"; } [
                   (n "spawn-sh" ''grim -g "$(slurp -d)" - | wl-copy'')
@@ -393,37 +399,79 @@ in
   };
 
   services.seatd.enable = true;
-  services.greetd = {
+  services.greetd = lib.mkIf (!useNoctalia) {
     enable = true;
-    settings = {
-      default_session = with pkgs; {
-        command = "${lib.getExe tuigreet} -t -r -s /etc/wayland-sessions";
-        # command = "${lib.getExe tuigreet} --time --remember --cmd '${lib.getExe gamescope} -e -r 240 -- steam -tenfoot'";
-        user = "pop";
-      };
+    settings.default_session = {
+      command = "${lib.getExe pkgs.tuigreet} -t -r -s ${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
+      user = "pop";
     };
   };
 
-  systemd.services.greetd.serviceConfig = {
+  systemd.services.greetd.serviceConfig = lib.mkIf (!useNoctalia) {
     Type = "idle";
     StandardInput = "tty";
     StandardOutput = "tty";
     StandardError = "journal";
-
     TTYReset = true;
     TTYVHangup = true;
     TTYVTDisallocate = true;
+  };
+
+  services.upower.enable = lib.mkIf (useNoctalia && battery) true;
+  services.displayManager.noctalia-greeter = lib.mkIf useNoctalia {
+    enable = true;
+    settings = {
+      session.default = "niri";
+      user.default = "pop";
+      appearance = {
+        # The greeter uses dark variants for built-ins. Supply Noctalia Light directly.
+        scheme = "Synced";
+        theme_mode = "light";
+        palette = {
+          primary = "#5d65f5";
+          on_primary = "#dadcff";
+          secondary = "#8e93d8";
+          on_secondary = "#dadcff";
+          tertiary = "#0e0e43";
+          on_tertiary = "#fef29a";
+          error = "#fd4663";
+          on_error = "#0e0e43";
+          surface = "#e6e8fa";
+          on_surface = "#0e0e43";
+          surface_variant = "#eff0ff";
+          on_surface_variant = "#4b55c8";
+          outline = "#8288fc";
+          shadow = "#f3edf7";
+          hover = "#0e0e43";
+          on_hover = "#fef29a";
+        };
+      };
+      cursor = {
+        theme = cursorName;
+        size = cursorSize;
+        path = pkgs.breezex-cursor;
+      };
+      keyboard = {
+        layout = "us";
+        options = lib.mkIf swapCaps "ctrl:swapcaps";
+      };
+    };
   };
 
   security = {
     polkit.enable = true;
   };
 
-  xdg.portal = with pkgs; {
-    enable = true;
+  xdg.portal = {
+    config.niri."org.freedesktop.impl.portal.FileChooser" = lib.mkIf useNoctalia (
+      lib.mkForce [
+        "luciole"
+        "gtk"
+      ]
+    );
     extraPortals = [
-      xdg-desktop-portal-gnome
-      xdg-desktop-portal-gtk
-    ];
+      pkgs.xdg-desktop-portal-gtk
+    ]
+    ++ lib.optional useNoctalia config.home-manager.users.pop.programs.luciole.package;
   };
 }
