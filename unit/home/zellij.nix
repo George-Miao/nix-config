@@ -90,6 +90,12 @@ let
           (n "bind" "Alt f" [ (n "ToggleFloatingPanes") ])
         ]
       ))
+      (n "normal" [
+        (n "bind" "Ctrl Shift r" [
+          (n "SwitchToMode" "RenameTab")
+          (n "TabNameInput" 0)
+        ])
+      ])
       (n "shared_except" "normal" "locked" [
         (n "bind" "esc" [ (n "SwitchToMode" "normal") ])
         (n "bind" "enter" [ (n "SwitchToMode" "normal") ])
