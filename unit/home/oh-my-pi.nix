@@ -88,6 +88,7 @@ let
     };
     setupVersion = 1;
     symbolPreset = "nerd";
+    task.isolation.enabled = true;
     theme.light = "light";
     tools.approvalMode = "yolo";
   };
@@ -119,7 +120,12 @@ let
 
       if [[ -e "$configPath" || -L "$configPath" ]]; then
         yq eval-all --prettyPrint \
-          ". as \$item ireduce ({}; . * \$item) | .modelRoles.default = load(\"${configFile}\").modelRoles.default | .modelRoles.advisor = load(\"${configFile}\").modelRoles.advisor | .tools.approvalMode = load(\"${configFile}\").tools.approvalMode" \
+          ". as \$item ireduce ({}; . * \$item) |
+            load(\"${configFile}\") as \$managed |
+            .modelRoles.default = \$managed.modelRoles.default |
+            .modelRoles.advisor = \$managed.modelRoles.advisor |
+            .task.isolation.enabled = \$managed.task.isolation.enabled |
+            .tools.approvalMode = \$managed.tools.approvalMode" \
           ${configFile} "$configPath" > "$tempPath"
       else
         cp ${configFile} "$tempPath"
@@ -238,7 +244,7 @@ in
         "${ompAntigravity}/antigravity-subagent.ts";
 
       # OMP writes runtime settings to this file. Keep it outside Home Manager's
-      # read-only store links. Keep runtime edits except the Nix-owned default/advisor roles.
+      # read-only store links. Preserve runtime edits except the Nix-owned settings above.
       ".omp/agent/config.yml".enable = false;
       ".omp/agent/lsp.json".source = lspFile;
       ".omp/agent/mcp.json" = {
