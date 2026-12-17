@@ -49,7 +49,7 @@ in
     printer
     docker
     pipewire
-    keyring
+    oo7
     gnome-apps
     ydotool
     kdeconnect
