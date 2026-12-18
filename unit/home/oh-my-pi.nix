@@ -12,10 +12,13 @@ let
     summarizer = "openai-codex/gpt-6-luna";
   };
 
-  linuxAudioLibraryPath = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+  linuxLibraryPath = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
     lib.makeLibraryPath [
       pkgs.alsa-lib
       pkgs.libpulseaudio
+      # Bun loads GLib and libsecret dynamically for the system keyring.
+      pkgs.glib
+      pkgs.libsecret
     ]
   );
   # Use MCP because the native Pi plugin requires a newer Pi API than OMP.
@@ -173,7 +176,7 @@ let
     runtimeInputs = [ pkgs.bun ];
     text = ''
       ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-        export LD_LIBRARY_PATH=${lib.escapeShellArg linuxAudioLibraryPath}"''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LD_LIBRARY_PATH=${lib.escapeShellArg linuxLibraryPath}"''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
       ''}
       exec ${lib.getExe pkgs.oh-my-pi} "$@"
     '';
