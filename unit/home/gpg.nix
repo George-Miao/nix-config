@@ -9,7 +9,6 @@
     enable = true;
     scdaemonSettings = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       disable-ccid = true;
-      pcsc-shared = true;
     };
     publicKeys = [
       {
