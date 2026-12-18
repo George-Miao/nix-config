@@ -260,6 +260,10 @@ in
             // lib.optionalAttrs (cloudflareToken != null && cloudflareToken.owner == config.home.username) {
               headers.Authorization = "!${pkgs.gnused}/bin/sed 's/^/Bearer /' ${lib.escapeShellArg cloudflareToken.path}";
             };
+            wiki = {
+              type = "http";
+              url = "https://wiki.miao.dev/mcp";
+            };
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             computer-use-linux = {
