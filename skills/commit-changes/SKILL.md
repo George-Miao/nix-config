@@ -1,6 +1,6 @@
 ---
 name: commit-changes
-description: Split pending changes in a user-specified Git repository or the current workspace into meaningful, contained local Conventional Commits without pushing. Use when the user asks to commit local work, organize a worktree into commits, or create commits without publishing them.
+description: Split pending Git changes into focused Conventional Commits. Use when asked to commit or organize pending changes, including when the request also asks to push.
 ---
 
 # Commit Changes
@@ -39,6 +39,6 @@ description: Split pending changes in a user-specified Git repository or the cur
 9. After each commit, verify its patch and message. Confirm that the message has
    one non-empty line and that it contains no co-author trailer. Recheck the
    remaining worktree before forming the next commit.
-10. Do not push, create a pull request, or otherwise publish the commits. Report
-    each commit hash and subject, validation results, and all changes that remain
-    uncommitted.
+10. If the user also requests a push, verify the destination and all outgoing
+    commits before pushing. Report each commit hash and subject, validation
+    results, the push result if applicable, and any changes left uncommitted.
