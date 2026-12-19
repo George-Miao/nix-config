@@ -207,7 +207,7 @@ rec {
           # freecad-wayland
           appimage-run
           # gui-for-clash
-          wechat
+          wechat-uos
           yubioath-flutter
           # chromium
           zotero
