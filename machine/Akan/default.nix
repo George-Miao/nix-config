@@ -87,10 +87,8 @@
     ];
 
   home-manager.users.pop = {
-    home.packages = with pkgs; [
-      networkmanagerapplet
-      osu-lazer-bin
-    ];
+    imports = [ unit.home.network-manager-applet ];
+    home.packages = [ pkgs.osu-lazer-bin ];
 
     services.swayidle = {
       enable = true;
