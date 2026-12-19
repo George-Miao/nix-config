@@ -10,10 +10,12 @@ in
 {
   sops.templates."netbird.env" = {
     content = ''
-      NB_MANAGEMENT_SERVER=${config.sops.placeholder."netbird/domain"}
-      NB_ADMIN_SERVER=${config.sops.placeholder."netbird/domain"}
+      NB_MANAGEMENT_URL=${config.sops.placeholder."netbird/domain"}
     '';
-    restartUnits = [ "netbird.service" ];
+    restartUnits = [
+      "netbird.service"
+      "netbird-login.service"
+    ];
   };
   sops.secrets."netbird/domain".sopsFile = ../../sops/linux.json;
   sops.secrets."netbird/setup_key" = {
