@@ -61,6 +61,7 @@ let
         ++ (bind "Super Shift up" [ (n "NewPane" "up") ])
         ++ (bind "Super Shift right" [ (n "NewPane" "right") ])
         ++ (bind "Super l" [ (n "SwitchToMode" "locked") ])
+        ++ (bind "F12" [ (n "SwitchToMode" "locked") ])
         ++ (bind "Super Alt Shift left" [ (n "NewPane" "left") ])
         ++ (bind "Super Alt Shift down" [ (n "NewPane" "down") ])
         ++ (bind "Super Alt Shift up" [ (n "NewPane" "up") ])
@@ -112,7 +113,9 @@ let
         (n "bind" "Alt up" [ (n "HalfPageScrollUp") ])
         (n "bind" "Alt down" [ (n "HalfPageScrollDown") ])
       ])
-      (n "locked" (bind "Super l" [ (n "SwitchToMode" "normal") ]))
+      (n "locked" (
+        (bind "Super l" [ (n "SwitchToMode" "normal") ]) ++ (bind "F12" [ (n "SwitchToMode" "normal") ])
+      ))
       (n "scroll" [
         (n "bind" "e" [
           (n "EditScrollback")
