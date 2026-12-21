@@ -186,6 +186,7 @@ rec {
           mailspring
           kooha
           spotifast
+          tern
           zen-browser
           # wine
           fcitx5
