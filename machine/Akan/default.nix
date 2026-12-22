@@ -97,22 +97,38 @@
 
     services.wluma = {
       enable = true;
-      settings = {
-        als.iio = {
-          path = "/sys/bus/iio/devices";
-          thresholds = {
-            "0" = "night";
-            "20" = "dark";
-            "80" = "dim";
-            "250" = "normal";
-            "500" = "bright";
-            "800" = "outdoors";
+      # https://github.com/NixOS/nixpkgs/pull/596513
+      package = pkgs.wluma.overrideAttrs (
+        final: old: {
+          version = "5.0.4";
+          src = pkgs.fetchFromGitHub {
+            owner = "max-baz";
+            repo = "wluma";
+            tag = final.version;
+            hash = "sha256-74DUlFkLK4RncESgKTmUfLH6aZPnDPzrISpJ8OKc0sg=";
           };
-        };
+          cargoHash = "sha256-SQwtziGI8/RLynrj6dqTsqqmBlYFU/wfnBfrkyiYK0k=";
+          nativeBuildInputs = lib.remove pkgs.marked-man old.nativeBuildInputs;
+          buildInputs = old.buildInputs ++ [ pkgs.pipewire ];
+          patches = (old.patches or [ ]) ++ [ ../../patch/wluma/backlight.patch ];
+        }
+      );
+      settings = {
+        als.iio.path = "/sys/bus/iio/devices";
+        # Keep automatic brightness limited to the panel, as before wluma 5.
+        idle.enabled = false;
+        keyboard = [
+          {
+            name = "chromeos::kbd_backlight";
+            path = "/sys/class/leds/chromeos::kbd_backlight";
+            enabled = false;
+          }
+        ];
         output.backlight = [
           {
             name = "eDP-1";
             capturer = "none";
+            gamma = false;
             path = "/sys/class/backlight/intel_backlight";
           }
         ];

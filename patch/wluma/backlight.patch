@@ -1,0 +1,13 @@
+Clamp learned brightness before starting a transition. Otherwise a migrated
+zero target keeps the controller writing the panel minimum forever.
+
+diff --git a/src/brightness/controller.rs b/src/brightness/controller.rs
+--- a/src/brightness/controller.rs
++++ b/src/brightness/controller.rs
+@@ -127,5 +127,6 @@ impl Controller {
+                 // 2. check if predictor wants to set a new value
+                 if let Some(prediction) = predicted_value {
++                    let prediction = prediction.clamp(self.brightness.min(), self.brightness.max());
+                     self.prediction = Some(prediction);
+                     self.update_target(self.apply_idle_reduction(prediction));
+                 }
