@@ -147,6 +147,9 @@
   hardware.framework.enableKmod = false;
 
   boot = {
+    # Linux 6.18 lacks the Xe fix for reclaim during 4 MiB allocations.
+    kernelPackages = pkgs.linuxPackages_latest;
+
     # Read the RTC before systemd restores the saved clock.
     initrd.kernelModules = [ "rtc_cmos" ];
     extraModprobeConfig = ''
