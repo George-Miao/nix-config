@@ -1,0 +1,98 @@
+diff --git a/src/evdev-mt-touchpad-gestures.c b/src/evdev-mt-touchpad-gestures.c
+--- a/src/evdev-mt-touchpad-gestures.c
++++ b/src/evdev-mt-touchpad-gestures.c
+@@ -2000 +2000,10 @@ tp_gesture_handle_state(struct tp_dispatch *tp, usec_t time, bool ignore_motion)
+-		tp_gesture_handle_state_3fg_drag_or_swipe_start(tp, time);
++		/* With tapping enabled, motion has already ruled out a tap.
++		 * Swipes use four fingers, so drag from this frame instead of
++		 * treating a fast start as a three-finger swipe. */
++		if (tp->tap.enabled && tp->drag_3fg.nfingers == 3 &&
++		    (tp->device->tags & EVDEV_TAG_INTERNAL_TOUCHPAD)) {
++			tp_gesture_handle_state_3fg_drag_start(tp, time);
++			tp_gesture_handle_state_3fg_drag(tp, time);
++		} else {
++			tp_gesture_handle_state_3fg_drag_or_swipe_start(tp, time);
++		}
+diff --git a/src/filter-touchpad.c b/src/filter-touchpad.c
+--- a/src/filter-touchpad.c
++++ b/src/filter-touchpad.c
+@@ -33,3 +33,4 @@
++#include "evdev-mt-touchpad.h"
+ #include "filter-private.h"
+ #include "filter.h"
+ #include "libinput-util.h"
+@@ -61,2 +62,35 @@
++/* MacBookPro18,3 HIDAccelCurves, default index 0.6875 (16.16 fixed point).
++ * https://github.com/davefano/omarchy-trackpad-plus/blob/main/tools/macos/profiles/MacBookPro18-3.json
++ * https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDEventSystemPlugIns/IOHIDAccelerationAlgorithm.cpp
++ */
++static double
++macbook_gain(double inches_per_second)
++{
++	/* Map physical speed to IOHID's 67 Hz scale at the Mac's measured
++	 * 123.4 reports/s. Linux report rate and device resolution cancel out. */
++	const double x = inches_per_second * (67.0 / 123.4);
++	const double linear = 62915.0 / 65536.0;
++	const double p = 54395.0 / 65536.0;
++	const double c = 7864.0 / 65536.0;
++	const double quadratic = p * p;
++	const double cubic = c * c * c;
++	const double t = 465306.0 / 65536.0;
++	const double r = 18.0;
++	const double scale = 96.0 / DEFAULT_MOUSE_DPI;
++
++	/* Gain is f(x)/x. Cancel x in the polynomial for a finite gain at rest. */
++	if (x <= t)
++		return scale * (linear + x * (quadratic + x * cubic));
++
++	/* Continue along the tangent, then join a tangent square root. */
++	const double y = t * (linear + t * (quadratic + t * cubic));
++	const double slope = linear + t * (2 * quadratic + 3 * t * cubic);
++	if (x <= r)
++		return scale * (y + slope * (x - t)) / x;
++
++	const double yr = y + slope * (r - t);
++	return scale * sqrt(yr * (yr + 2 * slope * (x - r))) / x;
++}
++
+ /**
+  * Calculate the acceleration factor for the given delta with the timestamp.
+@@ -76,16 +110,24 @@ calculate_acceleration_factor(struct touchpad_accelerator *accel,
+ {
+-	double velocity; /* units/us in device-native dpi*/
+-	double accel_factor;
+-
+-	trackers_feed(&accel->trackers, unaccelerated, time);
+-	velocity = trackers_velocity(&accel->trackers, time);
+-	accel_factor = calculate_acceleration_simpsons(&accel->base,
+-						       accel->profile,
+-						       data,
+-						       velocity,
+-						       accel->last_velocity,
+-						       time);
+-	accel->last_velocity = velocity;
+-
+-	return accel_factor;
++	const struct tp_dispatch *tp = data;
++	const double previous = accel->last_velocity;
++
++	trackers_feed(&accel->trackers, unaccelerated, time);
++	const double velocity = trackers_velocity(&accel->trackers, time);
++	accel->last_velocity = velocity;
++
++	/* IOHID applies gain to the current motion, not an average with the
++	 * previous event. Leave multi-finger gestures on libinput's profile. */
++	if (tp && (tp->device->tags & EVDEV_TAG_INTERNAL_TOUCHPAD) &&
++	    (tp->gesture.state == GESTURE_STATE_POINTER_MOTION ||
++	     tp->gesture.state == GESTURE_STATE_HOLD_AND_MOTION)) {
++		const double ips = v_us2s(velocity) / accel->dpi;
++		return macbook_gain(ips) * accel->speed_factor;
++	}
++
++	return calculate_acceleration_simpsons(&accel->base,
++					       accel->profile,
++					       data,
++					       velocity,
++					       previous,
++					       time);
+ }

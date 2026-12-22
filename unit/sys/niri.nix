@@ -7,6 +7,7 @@
   extraKeybinds ? [ ],
   gestureSwipeFingers ? null,
   gaps ? 10,
+  macbookTouchpad ? false,
   radius ? 10,
   swapCaps ? false,
   threeFingerDrag ? false,
@@ -24,11 +25,13 @@ let
   kdl = inputs.nix-kdl.kdl;
   cursorName = "BreezeX-Light";
   cursorSize = 24;
-  niri = pkgs.niri.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [
-      ../../patch/niri/three-finger-drag.patch
-    ];
-  });
+  niri = pkgs.niri.override (
+    lib.optionalAttrs macbookTouchpad {
+      libinput = pkgs.libinput.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ../../patch/libinput/macbook-touchpad.patch ];
+      });
+    }
+  );
 in
 {
   imports = lib.optional useNoctalia inputs.noctalia-greeter.nixosModules.default;
@@ -40,7 +43,9 @@ in
 
   programs.niri = {
     enable = true;
-    package = niri;
+    package = niri.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ../../patch/niri/three-finger-drag.patch ];
+    });
     useNautilus = !useNoctalia;
   };
 
@@ -126,6 +131,7 @@ in
                     (n "scroll-factor" 0.5)
                     (n "drag" false)
                   ]
+                  ++ lib.optional macbookTouchpad (n "accel-speed" 0.1)
                   ++ lib.optional threeFingerDrag (n "three-finger-drag" "3fg")
                   ++ [
                     (n "dwt")

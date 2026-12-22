@@ -58,6 +58,7 @@
         ];
         gestureSwipeFingers = 4;
         gaps = 5;
+        macbookTouchpad = true;
         swapCaps = true;
         threeFingerDrag = true;
       };
