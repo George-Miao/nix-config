@@ -1,84 +1,113 @@
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
-  inherit (pkgs.stdenv.hostPlatform) system isDarwin;
-  version = "1.0.1";
-  build = "20261220-234644-5803524";
-  # SHA-256 values from the release's tern-build-manifest.txt.
-  hashes = {
-    x86_64-linux = "a9f4557a71b31d804125197492a7bf7c884b9b7b59ec417e95fae371815fdb71";
-    aarch64-linux = "65a860b824bb02278528987952500bbce7a1e9ede0b2391d117f3affbe7ef4f6";
-    aarch64-darwin = "ce92d920a8ad2b68d91c1faa231eeb805fcf8d3c50da1dfa2988269df9cca463";
-  };
-  arch = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x86_64";
-  archive = if isDarwin then "macos-${arch}.zip" else "linux-${arch}.tar.gz";
-  tern = pkgs.stdenvNoCC.mkDerivation {
-    pname = "tern-terminal";
-    inherit version;
-    src = pkgs.fetchurl {
-      url = "https://build.stencil.so/d/tern/${build}/Tern-${version}-${archive}";
-      sha256 = hashes.${system};
-    };
-    sourceRoot = ".";
-    dontStrip = true;
-    nativeBuildInputs =
-      if isDarwin then
-        [ pkgs.unzip ]
-      else
-        [
-          pkgs.autoPatchelfHook
-          pkgs.copyDesktopItems
-        ];
-    buildInputs = lib.optional (!isDarwin) pkgs.stdenv.cc.cc.lib;
-    # These libraries are opened at runtime rather than linked by the binary.
-    runtimeDependencies = lib.optionals (!isDarwin) (
-      with pkgs;
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  configDir =
+    if isDarwin then
+      "${config.home.homeDirectory}/Library/Application Support/Tern"
+    else
+      "${config.xdg.configHome}/tern";
+
+  # Tern layers user shortcuts over the defaults instead of replacing them by action.
+  defaultSplits =
+    if isDarwin then
       [
-        wayland
-        libxkbcommon
-        libxcb
-        vulkan-loader
-        libglvnd
-        pipewire
-        libpulseaudio
-        pam
-        webkitgtk_4_1
+        "cmd+d"
+        "cmd+shift+d"
       ]
-    );
-    desktopItems = lib.optional (!isDarwin) (
-      pkgs.makeDesktopItem {
-        name = "so.stencil.tern";
-        desktopName = "Tern";
-        exec = "tern";
-        icon = "utilities-terminal";
-        categories = [
-          "System"
-          "TerminalEmulator"
-        ];
-      }
-    );
-    installPhase =
-      if isDarwin then
-        ''
-          mkdir -p "$out/Applications" "$out/bin"
-          mv Tern.app "$out/Applications/"
-          ln -s "$out/Applications/Tern.app/Contents/MacOS/tern" "$out/bin/tern"
-        ''
-      else
-        ''
-          runHook preInstall
-          install -Dm755 tern/tern "$out/bin/tern"
-          install -Dm644 -t "$out/share/doc/tern" tern/LICENSE tern/THIRD-PARTY-NOTICES.txt
-          runHook postInstall
-        '';
-    meta = {
-      description = "Stencil terminal and development workspace";
-      homepage = "https://github.com/stencil-hq/tern";
-      license = lib.licenses.mit;
-      platforms = builtins.attrNames hashes;
-      mainProgram = "tern";
-    };
+    else
+      [
+        "ctrl+shift+enter"
+        "ctrl+shift+d"
+        "ctrl+shift+o"
+      ];
+  defaultFocus = if isDarwin then "cmd+alt" else "ctrl+alt+shift";
+  focusKeys = lib.mergeAttrsList (
+    map
+      (direction: {
+        "${defaultFocus}+${direction}" = "unbind";
+        "ctrl+alt+${direction}" = "focus_pane:${direction}";
+      })
+      [
+        "left"
+        "right"
+        "up"
+        "down"
+      ]
+  );
+
+  monoFont = "CaskaydiaCove Nerd Font Mono";
+  settings = {
+    font_family = monoFont;
+    code_font = monoFont;
+    font_size = 14;
+    ui_font_size = 14;
+    theme = "Light";
+    theme_light = "everforest-light";
+    scroll_speed = 250;
+    focus_edge = "Tab";
+    focus_enters_files = false;
+    link_target = "Browser";
+    github_links = false;
+    keybinds =
+      lib.genAttrs defaultSplits (_: "unbind")
+      // focusKeys
+      // lib.listToAttrs (
+        map (n: lib.nameValuePair "alt+${toString (lib.mod n 10)}" "goto_tab:${toString n}") (
+          lib.range 1 10
+        )
+      )
+      // {
+        "ctrl+shift+right" = "split_right";
+        "ctrl+shift+down" = "split_down";
+        "ctrl+shift+backspace" = "close_pane";
+        "ctrl+shift+[" = "previous_tab";
+        "ctrl+shift+]" = "next_tab";
+        "ctrl+shift+t" = "new_tab";
+        "alt+minus" = "shrink_pane";
+        "alt+=" = "grow_pane";
+        "alt+shift+=" = "grow_pane";
+        "alt+plus" = "grow_pane";
+        "ctrl+shift+r" = "rename_tab";
+        "ctrl+s>up" = "scroll_line_up";
+        "ctrl+s>down" = "scroll_line_down";
+        "ctrl+s>left" = "scroll_page_up";
+        "ctrl+s>right" = "scroll_page_down";
+        "ctrl+s>e" = "open_scrollback";
+        "ctrl+alt+o>w" = "switch_session";
+        "ctrl+alt+o>p" = "preferences";
+        "ctrl+alt+o>l" = "plugin.zellij.layouts";
+        "alt+[" = "plugin.zellij.previous";
+        "alt+]" = "plugin.zellij.next";
+        "alt+f" = "plugin.zellij.float";
+      };
   };
 in
 {
-  home.packages = lib.optional (hashes ? ${system}) tern;
+  home.packages = [ pkgs.tern ];
+
+  home.file."${configDir}/themes/everforest-light.css".source =
+    ../../static/tern/themes/everforest-light.css;
+  home.file."${configDir}/plugins/zellij".source = ../../static/tern/plugins/zellij;
+
+  # Keep settings writable for Tern, but restore the full Nix configuration on activation.
+  home.activation.ternSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+    lib.hm.generators.mkImpureConfigMerger {
+      inherit pkgs;
+      format = "json";
+      empty = "{}";
+      jqOperation = "$static";
+      path = "${configDir}/settings.json";
+      staticSettings = (pkgs.formats.json { }).generate "tern-settings.json" settings;
+    }
+  );
+
+  # Skip the first-launch Stencil sign-in prompt.
+  xdg.stateFile = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    "tern/welcomed".text = "";
+  };
 }

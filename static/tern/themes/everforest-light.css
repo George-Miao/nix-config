@@ -1,0 +1,229 @@
+:root {
+  color-scheme: light;
+
+  /* Ghostty's paper behind Zellij's Everforest Light ANSI palette. */
+  --tv-bg: #f3ead3;
+  --tv-fg: #5c6a72;
+  --tv-cur: var(--tv-fg);
+  --tv-cur-ink: var(--tv-bg);
+  --ansi0: var(--tv-fg);
+  --ansi1: #f85552;
+  --ansi2: #8da101;
+  --ansi3: #dfa000;
+  --ansi4: #3a94c5;
+  --ansi5: #df69ba;
+  --ansi6: #35a77c;
+  --ansi7: #e8e5d5;
+  --ansi8: var(--ansi0);
+  --ansi9: var(--ansi1);
+  --ansi10: var(--ansi2);
+  --ansi11: var(--ansi3);
+  --ansi12: var(--ansi4);
+  --ansi13: var(--ansi5);
+  --ansi14: var(--ansi6);
+  --ansi15: var(--ansi7);
+
+  /* Tern derives the page and pane from --tn-bg-2 and --tv-bg, including glass. */
+  --bg-1: var(--ansi7);
+  --tn-bg-2: #f2efdf;
+  --bg-4: #faf4e4;
+  --bg-5: #eee6d2;
+  --bg-6: #fff9e9;
+  --sel-bg: var(--bg-6);
+  --tn-selection-face: #e2e6c9;
+  --fog: var(--bg-6);
+  --dim: rgb(from var(--tv-bg) r g b / 50%);
+  --grid-dot: var(--l2);
+  --dock-ink: #2d353b;
+
+  --t1: #4d5a62;
+  --t2: var(--tv-fg);
+  --t3: #5e6d60;
+  --t4: #647164;
+  /* Small glass controls switch to light ink over dark content. */
+  --glass-t1: light-dark(#35433e, #fff9e9);
+  --glass-t2: light-dark(#44534e, #f3ead3);
+  --glass-t3: light-dark(#536457, #e8e5d5);
+  --glass-t4: light-dark(#606e62, #d3c6aa);
+
+  /* Bright marks, darker text and solid buttons under white glyphs. */
+  --accent: var(--ansi2);
+  --accent-ink: #59710f;
+  --accent-fill: var(--accent-ink);
+  --ok: #007c57;
+  --ok-fill: var(--ok-ink);
+  --bad: var(--ansi1);
+  --bad-fill: var(--bad-ink);
+  --warn: #ac520c;
+  --warn-fill: var(--warn-ink);
+  --warn-mark: #aa7600;
+  --live: #8c4f77;
+  --live-fill: var(--live);
+  --a1: var(--accent-fill);
+  --a2: var(--ok-fill);
+  --grad-ink: var(--bg-6);
+  --tn-yellow-mark: var(--warn-mark);
+  --tn-cyan-mark: var(--ok);
+  --ink-pen: var(--warn);
+  --ink-pen-fill: var(--warn-fill);
+  --rail: var(--accent);
+  --tn-sel: var(--accent);
+  --tv-sel-a: var(--accent);
+  --tv-sel-b: var(--ansi6);
+  --tv-m1: rgb(from var(--ansi3) r g b / 42%);
+  --tv-hit: #efc358;
+
+  /* Surface text and controls, including Advisor, prompts and tool output. */
+  --omp-text: var(--t1);
+  --omp-muted: var(--t3);
+  --omp-dim: var(--t4);
+  --omp-accent: var(--accent-ink);
+  --omp-success: var(--ok-ink);
+  --omp-error: var(--bad-ink);
+  --omp-warning: var(--warn-ink);
+  --omp-border: var(--t3);
+  --omp-borderAccent: var(--accent-ink);
+  --omp-borderMuted: var(--t4);
+  --omp-userMessageText: var(--t1);
+  --omp-customMessageText: var(--t1);
+  --omp-customMessageLabel: var(--live);
+  --omp-toolTitle: var(--t1);
+  --omp-toolOutput: var(--t1);
+  --omp-toolDiffAdded: var(--ok-ink);
+  --omp-toolDiffRemoved: var(--bad-ink);
+  --omp-toolDiffContext: var(--t3);
+
+  /* The editor, notebooks and diffs derive their --tk-* colors from these. */
+  --omp-syntaxComment: var(--t3);
+  --omp-syntaxKeyword: #975044;
+  --omp-syntaxFunction: var(--accent-ink);
+  --omp-syntaxVariable: #22668c;
+  --omp-syntaxString: #266d62;
+  --omp-syntaxNumber: var(--live);
+  --omp-syntaxType: #9e5623;
+  --omp-syntaxOperator: var(--t1);
+  --omp-syntaxPunctuation: var(--t2);
+  --omp-mdHeading: var(--accent-ink);
+  --omp-mdLink: var(--omp-syntaxVariable);
+  --omp-mdLinkUrl: var(--t3);
+  --omp-mdCode: var(--omp-syntaxString);
+  --omp-mdCodeBlock: var(--t1);
+  --omp-mdCodeBlockBorder: var(--t4);
+  --omp-mdQuote: var(--t2);
+  --omp-mdQuoteBorder: var(--t4);
+  --omp-mdListBullet: var(--accent-ink);
+  --omp-mdHr: var(--t4);
+
+  --omp-bashMode: var(--ok-ink);
+  --omp-pythonMode: var(--omp-mdLink);
+  --omp-btwMode: var(--live);
+  --omp-thinkingText: var(--t3);
+  --omp-thinkingOff: var(--t4);
+  --omp-thinkingMinimal: var(--t3);
+  --omp-thinkingLow: var(--omp-mdLink);
+  --omp-thinkingMedium: var(--accent-ink);
+  --omp-thinkingHigh: var(--warn-ink);
+  --omp-thinkingXhigh: var(--live);
+  --omp-thinkingMax: var(--bad-ink);
+  --omp-thinkingPersistent: var(--live);
+  --omp-statusLineContext: var(--omp-mdLink);
+  --omp-statusLineCost: var(--live);
+  --omp-statusLineDirty: var(--warn-ink);
+  --omp-statusLineGitClean: var(--ok-ink);
+  --omp-statusLineGitDirty: var(--warn-ink);
+  --omp-statusLineModel: var(--live);
+  --omp-statusLineOutput: var(--t2);
+  --omp-statusLinePath: var(--omp-mdLink);
+  --omp-statusLineSep: var(--t4);
+  --omp-statusLineSpend: var(--omp-syntaxString);
+  --omp-statusLineStaged: var(--ok-ink);
+  --omp-statusLineSubagents: var(--accent-ink);
+  --omp-statusLineUntracked: var(--omp-mdLink);
+
+  --carly-pink: var(--ansi1);
+  --carly-violet: var(--ansi5);
+  --carly-blue: var(--ansi4);
+  --carly-bubble: var(--accent-fill);
+  --carly-block-gradient: var(--grad);
+}
+
+/* Tern squeezes CaskaydiaCove's contextual glyphs like "--" into one cell. */
+.tv-rows,
+.tv-mirror,
+.tv-mini-rows,
+.tv-cursor {
+  font-variant-ligatures: no-contextual;
+}
+
+/* The kit's active navigation glyph and Workplane links use fixed blue gradients. */
+.nav-row.on .ico {
+  stroke: var(--accent-ink);
+}
+
+.wp-link .tg1 {
+  stop-color: var(--ansi6);
+}
+
+/* These views set local palettes instead of inheriting Tern's data and code colors. */
+.gb,
+.gb-changes,
+.drag-ghost,
+.pop.gb-peek,
+.ks {
+  --lane-0: var(--data-0);
+  --lane-1: var(--data-3);
+  --lane-2: var(--data-1);
+  --lane-3: var(--data-2);
+  --lane-4: var(--data-4);
+  --lane-5: var(--data-6);
+  --lane-6: var(--data-5);
+  --lane-7: var(--data-8);
+  --lane-8: var(--data-7);
+  --lane-9: var(--data-9);
+}
+
+.tn-prof {
+  --fl-idle: var(--bg-1);
+  --fl-thread: var(--bg-5);
+  --fl-ink: var(--t1);
+}
+
+.da-root {
+  --da-nav-lib: var(--data-4);
+  --da-nav-func: var(--data-0);
+  --da-nav-insn: var(--data-9);
+  --da-nav-data: var(--data-6);
+  --da-nav-str: var(--data-1);
+  --da-nav-ext: var(--data-3);
+  --da-addr-code: var(--t2);
+  --da-addr-data: var(--tk-type);
+  --da-addr-label: var(--tk-string);
+  --da-tok-mnemonic: var(--tk-function);
+  --da-tok-branch: var(--tk-keyword);
+  --da-tok-reg: var(--tk-type);
+  --da-tok-imm: var(--tk-number);
+  --da-tok-addr: var(--tk-link);
+  --da-tok-sym: var(--tk-function);
+  --da-tok-import: var(--live);
+  --da-tok-str: var(--tk-string);
+  --da-tok-kw: var(--tk-keyword);
+  --da-tok-type: var(--tk-type);
+  --da-tok-field: var(--tk-property);
+  --da-tok-comment: var(--tk-comment);
+  --da-tok-label: var(--tk-heading);
+}
+
+/* Expand already marks the fold. Keep the rows on both sides legible. */
+.sf-tool.clamped > .sf-tool-body,
+.sf-tool .sf-shell-panes,
+.sf-tool .sf-code-body,
+.sf-tool .sf-term-clip {
+  mask-image: none;
+}
+
+.sf-tool .sf-shell-row.st-skipped .sf-shell-segment,
+.sf-tool .sf-shell-segment.st-skipped {
+  color: var(--t3);
+  font-style: italic;
+  opacity: 1;
+}
