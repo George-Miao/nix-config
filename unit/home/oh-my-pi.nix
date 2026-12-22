@@ -141,6 +141,8 @@ let
   };
   settingsFile = (pkgs.formats.json { }).generate "omp-settings.json" {
     contextPrune = {
+      # Also silences small-batch skips and deduplication notices.
+      quietOversizedSkips = true;
       summarizerModel = models.summarizer;
       # The automatic flush deadline above cancels first and retries silently.
       summarizerIdleTimeoutMs = 45000;
@@ -290,8 +292,7 @@ in
         };
       };
 
-      # pi-condense shares OMP's writable settings file. Enforce only the selected
-      # summarizer while preserving every other runtime-managed setting.
+      # Merge managed pruner settings into OMP's writable settings file.
       ".omp/agent/settings.json".enable = false;
       ".omp/agent/APPEND_SYSTEM.md".text =
         config.agent.context
