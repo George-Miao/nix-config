@@ -1,16 +1,12 @@
 {
   pkgs,
-  unit,
   config,
   consts,
   ...
 }:
 {
-  imports = with unit.sys; [
-    yubico
-    netbird-client
-  ];
-  home-manager.backupFileExtension = "bkup";
+  unit.yubico.enabled = true;
+  unit.netbird-client.enabled = true;
   documentation.dev.enable = true;
   boot.initrd.systemd.dbus.enable = true;
 

@@ -1,6 +1,6 @@
 { pkgs, ... }:
 {
-  imports = [ ./pop-wallpaper.nix ];
+  unit.pop-wallpaper.enabled = true;
 
   programs.feh.enable = true;
 

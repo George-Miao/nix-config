@@ -1,15 +1,8 @@
+{ modulesPath, ... }:
 {
-  modulesPath,
-  unit,
-  ...
-}:
-{
-  imports = with unit.sys; [
+  imports = [
     "${modulesPath}/installer/scan/not-detected.nix"
-
-    # (tailscale {isServer = true;})
     ./qbittorrent.nix
-
     ./hardware.nix
   ];
 
@@ -20,8 +13,6 @@
 
   boot.tmp.cleanOnBoot = true;
   zramSwap.enable = true;
-
-  home-manager.users.pop.imports = [ ];
 
   nixpkgs.hostPlatform = "x86_64-linux";
 

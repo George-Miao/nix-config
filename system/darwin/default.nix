@@ -1,13 +1,13 @@
-username:
 {
   pkgs,
-  unit,
   util,
   ...
 }:
+let
+  username = "pop";
+in
 {
   imports = [
-    ../shared
     (import ../shared/sops.nix { desktop = true; })
     ./fonts.nix
   ];
@@ -23,9 +23,7 @@ username:
 
   home-manager = {
     users."${username}" = {
-      imports = [
-        unit.preset.local
-      ];
+      profile.local.enabled = true;
       programs.zsh.shellAliases = {
         copy = "pbcopy";
         paste = "pbpaste";

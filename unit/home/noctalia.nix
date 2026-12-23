@@ -1,16 +1,13 @@
 {
-  battery,
-  bluetooth,
-  brightness,
-}:
-{
   config,
   inputs,
   lib,
   pkgs,
+  util,
   ...
 }:
 let
+  inherit (config.unit.noctalia) battery bluetooth brightness;
   monitor = stat: {
     type = "sysmon";
     inherit stat;
@@ -20,9 +17,11 @@ in
 {
   imports = [
     inputs.noctalia.homeModules.default
-    ./noctalia-codex.nix
-    ./pop-wallpaper.nix
+    { options.unit.noctalia = util.panel-options lib; }
   ];
+
+  unit.noctalia-codex.enabled = true;
+  unit.pop-wallpaper.enabled = true;
 
   home.packages = [ pkgs.libnotify ];
 

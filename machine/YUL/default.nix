@@ -2,29 +2,29 @@
   modulesPath,
   inputs,
   pkgs,
-  unit,
   ...
 }:
 {
-  imports = with unit.sys; [
+  imports = [
     inputs.disko.nixosModules.disko
-
     "${modulesPath}/installer/scan/not-detected.nix"
+    ./disk.nix
+  ];
 
-    caprover
-    # (tailscale {isServer = true;})
-    (scrutiny {
+  unit = {
+    caprover.enabled = true;
+    scrutiny = {
+      enabled = true;
       devices = [
         "/dev/nvme0"
         "/dev/nvme1"
       ];
-    })
-    (zurg_rclone "/data/zurg")
-
-    ./disk.nix
-  ];
-
-  home-manager.users.pop.imports = [ ];
+    };
+    zurg_rclone = {
+      enabled = true;
+      target = "/data/zurg";
+    };
+  };
 
   networking =
     let

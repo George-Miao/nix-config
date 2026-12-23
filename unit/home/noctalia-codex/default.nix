@@ -22,7 +22,7 @@
             {
               name = "nix";
               kind = "path";
-              location = "${../../static/noctalia-plugins}";
+              location = "${./plugins}";
               enabled = true;
             }
           ];

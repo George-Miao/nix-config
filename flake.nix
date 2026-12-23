@@ -24,11 +24,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    flakes = {
-      url = "github:George-Miao/flakes";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-    };
+    flakes.url = "github:George-Miao/flakes";
 
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -117,14 +113,15 @@
       ...
     }:
     flake-parts.lib.mkFlake { inherit inputs; } (
-      { ... }:
+      { config, lib, ... }:
       with builtins;
       let
         consts = {
           gpg = readFile "${self}/static/gpg.pub";
           ssh = readFile "${self}/static/ssh.pub";
         };
-        unit = import ./unit;
+        discover = import ./unit;
+        machines = config.machine;
         util =
           nixpkgs.lib.mapAttrs'
             (
@@ -136,78 +133,69 @@
                 readDir ./util
               )
             );
-        specialArgs = {
-          inherit
-            unit
-            util
-            inputs
-            consts
-            ;
-        };
-        modules = username: [
-          (
-            { pkgs, config, ... }:
-            {
-              home-manager = {
-                useGlobalPkgs = true;
-                useUserPackages = true;
-                extraSpecialArgs = specialArgs;
-                backupFileExtension = "bkup";
-
-                users.${username}.imports = [
-                  nix-index-database.homeModules.nix-index
-                ];
-              };
-
-              nixpkgs.overlays = [
-                # Bind flake recipes to the package set before this overlay.
-                (
-                  final: prev:
-                  flakes.overlays.default final (prev // { callPackage = prev.lib.callPackageWith prev; })
-                )
-                nix-skills.overlays.default
+        specialArgs = { inherit util inputs consts; };
+        modules = name: [
+          (./machine + "/${name}")
+          ./system/shared
+          {
+            home-manager = {
+              useGlobalPkgs = true;
+              useUserPackages = true;
+              extraSpecialArgs = specialArgs;
+              backupFileExtension = "bkup";
+              sharedModules = [
+                (discover { dir = ./unit/home; })
+                (discover {
+                  dir = ./profile;
+                  namespace = "profile";
+                })
+                nix-index-database.homeModules.nix-index
+                inputs.zen-browser.homeModules.twilight
               ];
-            }
-          )
+            };
+
+            nixpkgs.overlays = [
+              # Use the overlay's locked Nixpkgs with the host's license policy.
+              (
+                final: prev:
+                flakes.overlays.default final (
+                  import flakes.inputs.nixpkgs {
+                    inherit (prev.stdenv.hostPlatform) system;
+                    config.allowUnfree = prev.config.allowUnfree;
+                  }
+                )
+              )
+              nix-skills.overlays.default
+            ];
+          }
         ];
         mkDarwinSystem =
-          machine: username:
+          name: machine:
           nix-darwin.lib.darwinSystem {
-            specialArgs = specialArgs;
-            modules = (modules username) ++ [
-              machine
+            inherit specialArgs;
+            modules = modules name ++ [
+              (discover {
+                dir = ./unit/sys;
+                only = [ "dropbox" ];
+              })
               home-manager.darwinModules.home-manager
               inputs.sops-nix.darwinModules.sops
-
-              (import ./system/darwin username)
+              (./system + "/${machine.profile}")
             ];
           };
-        mkLinuxDesktop =
-          machine:
+        mkLinuxSystem =
+          name: machine:
           nixpkgs.lib.nixosSystem {
             system = "x86_64-linux";
-            specialArgs = specialArgs;
-            modules = (modules "pop") ++ [
-              machine
+            inherit specialArgs;
+            modules = modules name ++ [
+              (discover { dir = ./unit/sys; })
               home-manager.nixosModules.home-manager
               inputs.sops-nix.nixosModules.sops
               vscode-server.nixosModules.default
-
-              ./system/nixos-desktop
-            ];
-          };
-        mkLinuxServer =
-          machine:
-          nixpkgs.lib.nixosSystem {
-            system = "x86_64-linux";
-            specialArgs = specialArgs;
-            modules = (modules "pop") ++ [
-              machine
-              home-manager.nixosModules.home-manager
-              inputs.sops-nix.nixosModules.sops
-              vscode-server.nixosModules.default
-
-              ./system/nixos-server
+              inputs.noctalia-greeter.nixosModules.default
+              ./system/shared/nixos.nix
+              (./system + "/${machine.profile}")
             ];
           };
         mkLinuxDeploy =
@@ -240,76 +228,112 @@
           };
       in
       {
-        systems = [
-          "x86_64-linux"
-          "aarch64-darwin"
-        ];
-
-        perSystem =
-          {
-            pkgs,
-            system,
-            ...
-          }:
-          {
-            formatter = pkgs.nixfmt-tree;
-            devShells.default = pkgs.mkShell {
-              packages = with pkgs; [
-                git-lfs
-                (util.age-plugin-yubikey pkgs)
-                age
-                sops
-              ];
-            };
-            packages = rec {
-              default = activate;
-
-              activate = util.mk-apply {
-                inherit pkgs;
-                name = "activate";
-                rebuildCommand =
-                  if pkgs.stdenv.hostPlatform.isLinux then
-                    "nixos-rebuild switch"
-                  else if pkgs.stdenv.hostPlatform.isDarwin then
-                    "darwin-rebuild switch"
-                  else
-                    throw "Unsupported system: ${system}";
-              };
-
-              proxmox-lxc = nixos-generators.nixosGenerate {
-                inherit system;
-                format = "proxmox-lxc";
-                specialArgs = specialArgs // {
-                  inherit pkgs;
+        options.machine = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.submodule {
+              options = {
+                profile = lib.mkOption {
+                  type = lib.types.enum [
+                    "nixos-desktop"
+                    "nixos-server"
+                    "darwin"
+                  ];
                 };
-                modules = [
-                  { nix.registry.nixpkgs.flake = nixpkgs; }
-                  machine/ProxmoxLXC
+                deploy = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                };
+              };
+            }
+          );
+        };
+
+        config = {
+          machine = {
+            Akan.profile = "nixos-desktop";
+            Atlas.profile = "nixos-desktop";
+            Everest.profile = "nixos-desktop";
+            Fuji.profile = "darwin";
+            HEL = {
+              profile = "nixos-server";
+              deploy = "hel.vec.sh";
+            };
+            LUX = {
+              profile = "nixos-server";
+              deploy = "lux.vec.sh";
+            };
+            YUL = {
+              profile = "nixos-server";
+              deploy = "yul.vec.sh";
+            };
+          };
+          systems = [
+            "x86_64-linux"
+            "aarch64-darwin"
+          ];
+
+          perSystem =
+            {
+              pkgs,
+              system,
+              ...
+            }:
+            {
+              formatter = pkgs.nixfmt-tree;
+              devShells.default = pkgs.mkShell {
+                packages = with pkgs; [
+                  git-lfs
+                  (util.age-plugin-yubikey pkgs)
+                  age
+                  sops
                 ];
               };
+              packages = rec {
+                default = activate;
+
+                activate = util.mk-apply {
+                  inherit pkgs;
+                  name = "activate";
+                  rebuildCommand =
+                    if pkgs.stdenv.hostPlatform.isLinux then
+                      "nixos-rebuild switch"
+                    else if pkgs.stdenv.hostPlatform.isDarwin then
+                      "darwin-rebuild switch"
+                    else
+                      throw "Unsupported system: ${system}";
+                };
+
+                proxmox-lxc = nixos-generators.nixosGenerate {
+                  inherit system;
+                  format = "proxmox-lxc";
+                  specialArgs = specialArgs // {
+                    inherit pkgs;
+                  };
+                  modules = [
+                    { nix.registry.nixpkgs.flake = nixpkgs; }
+                    # The image has no Home Manager, SOPS or desktop module providers.
+                    (discover {
+                      dir = ./unit/sys;
+                      only = [ "sshd" ];
+                    })
+                    ./machine/ProxmoxLXC
+                  ];
+                };
+              };
             };
-          };
 
-        flake = {
-          checks = builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib;
+          flake = {
+            checks = builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib;
 
-          nixosConfigurations = {
-            Atlas = mkLinuxDesktop machine/Atlas;
-            Akan = mkLinuxDesktop machine/Akan;
-            Everest = mkLinuxDesktop machine/Everest;
-            LUX = mkLinuxServer machine/LUX;
-            HEL = mkLinuxServer machine/HEL;
-            YUL = mkLinuxServer machine/YUL;
-          };
-
-          darwinConfigurations = {
-            Fuji = mkDarwinSystem machine/Fuji "pop";
-          };
-
-          deploy.nodes = {
-            LUX = mkLinuxDeploy "LUX" "lux.vec.sh";
-            HEL = mkLinuxDeploy "HEL" "hel.vec.sh";
-            YUL = mkLinuxDeploy "YUL" "yul.vec.sh";
+            nixosConfigurations = lib.mapAttrs mkLinuxSystem (
+              lib.filterAttrs (_: machine: machine.profile != "darwin") machines
+            );
+            darwinConfigurations = lib.mapAttrs mkDarwinSystem (
+              lib.filterAttrs (_: machine: machine.profile == "darwin") machines
+            );
+            deploy.nodes = lib.mapAttrs (name: machine: mkLinuxDeploy name machine.deploy) (
+              lib.filterAttrs (_: machine: machine.deploy != null) machines
+            );
           };
         };
       }

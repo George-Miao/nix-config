@@ -2,56 +2,49 @@
   config,
   pkgs,
   lib,
-  unit,
   inputs,
   ...
 }:
 {
-  imports =
-    let
-      kdl = inputs.nix-kdl.kdl;
-      niri = unit.sys.niri {
-        display = with kdl.dsl; [
-          (n "output" "LG Electronics LG TV SSCR2 0x01010101" [
-            (n "mode" "3840x2160@119.880")
-            (n "scale" 1.3)
-            (n "transform" "normal")
-            (n "position" {
-              x = 0;
-              y = 0;
-            })
-            (n "focus-at-startup")
-          ])
-        ];
-      };
-      scrutiny = unit.sys.scrutiny {
-        devices = [
-          "/dev/nvme0"
-        ];
-      };
-    in
-    with unit.sys;
-    [
-      wacom
-      logitech
-      atd
-      sshd
-      btrfs
-      nvidia
-      steam
-      obs-studio
-      rotatrix
-      postgresql
-      vscode-server
-      zellij-web
-      # virtualbox # Wait for https://github.com/NixOS/nixpkgs/pull/512148
+  imports = [
+    ./hardware.nix
+    ./samba.nix
+  ];
 
-      niri
-      scrutiny
+  unit = {
+    wacom.enabled = true;
+    logitech.enabled = true;
+    atd.enabled = true;
+    sshd.enabled = true;
+    btrfs.enabled = true;
+    nvidia.enabled = true;
+    steam.enabled = true;
+    obs-studio.enabled = true;
+    rotatrix.enabled = true;
+    postgresql.enabled = true;
+    vscode-server.enabled = true;
+    zellij-web.enabled = true;
 
-      ./hardware.nix
-      ./samba.nix
-    ];
+    niri = {
+      enabled = true;
+      display = with inputs.nix-kdl.kdl.dsl; [
+        (n "output" "LG Electronics LG TV SSCR2 0x01010101" [
+          (n "mode" "3840x2160@119.880")
+          (n "scale" 1.3)
+          (n "transform" "normal")
+          (n "position" {
+            x = 0;
+            y = 0;
+          })
+          (n "focus-at-startup")
+        ])
+      ];
+    };
+    scrutiny = {
+      enabled = true;
+      devices = [ "/dev/nvme0" ];
+    };
+  };
 
   home-manager.users.pop = {
     home.packages = with pkgs; [

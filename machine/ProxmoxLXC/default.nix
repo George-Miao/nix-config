@@ -1,14 +1,12 @@
 {
   pkgs,
-  unit,
   modulesPath,
   ...
 }:
 {
-  imports = [
-    unit.sys.sshd
-    (modulesPath + "/virtualisation/proxmox-lxc.nix")
-  ];
+  imports = [ (modulesPath + "/virtualisation/proxmox-lxc.nix") ];
+
+  unit.sshd.enabled = true;
 
   virtualisation.lxc = {
     enable = true;

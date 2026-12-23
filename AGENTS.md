@@ -18,7 +18,7 @@ Before you activate Akan, Atlas or Fuji, add its public key. Use the same proced
 
 ## Project Structure & Module Organization
 
-`flake.nix` is the `flake-parts` entry point and defines NixOS, nix-darwin, deploy-rs, package, check, formatter, and development-shell outputs. Reusable Home Manager modules live in `unit/home/`; system modules live in `unit/sys/`. `unit/default.nix` automatically imports these files and assembles presets.
+`flake.nix` is the `flake-parts` entry point. Set `machine.<Host>.profile` there to select the system profile. `unit/default.nix` discovers `<name>.nix` and `<name>/default.nix` under `unit/home/`, `unit/sys/` and `profile/`. Keep unit-specific patches and scripts beside `default.nix`. Set `unit.<name>.enabled` in the owning Home Manager or system configuration, and `profile.<name>.enabled` for Home Manager profiles. Use `lib.mkDefault` for defaults a host can override.
 
 Put platform-wide defaults in `system/{shared,darwin,nixos-desktop,nixos-server}/` and host-specific hardware, networking, or services in `machine/<Host>/`. Put shared Nix helpers in `util/` and use `util.<name>` in modules. Put executable maintenance tools in `scripts/` and public static files in `static/`.
 

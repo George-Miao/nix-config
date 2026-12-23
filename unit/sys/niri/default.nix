@@ -1,40 +1,47 @@
 {
-  useNoctalia ? false,
-  battery ? false,
-  bluetooth ? false,
-  brightness ? false,
-  display ? [ ],
-  extraKeybinds ? [ ],
-  gestureSwipeFingers ? null,
-  gaps ? 10,
-  macbookTouchpad ? false,
-  radius ? 10,
-  swapCaps ? false,
-  threeFingerDrag ? false,
-  ...
-}:
-{
   pkgs,
   config,
-  unit,
   lib,
   inputs,
   ...
 }:
 let
+  inherit (config.unit.niri)
+    useNoctalia
+    battery
+    bluetooth
+    brightness
+    display
+    extraKeybinds
+    gestureSwipeFingers
+    gaps
+    macbookTouchpad
+    radius
+    swapCaps
+    threeFingerDrag
+    ;
   kdl = inputs.nix-kdl.kdl;
   cursorName = "BreezeX-Light";
   cursorSize = 24;
-  niri = pkgs.niri.override (
-    lib.optionalAttrs macbookTouchpad {
-      libinput = pkgs.libinput.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [ ../../patch/libinput/macbook-touchpad.patch ];
-      });
-    }
-  );
+  # Keep touchpad tuning out of the Rust build and its test suite.
+  niri = pkgs.niri.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./three-finger-drag.patch ];
+  });
+  libinput = pkgs.libinput.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./macbook-touchpad.patch ];
+  });
+  withTouchpad = pkgs.replaceDirectDependencies {
+    drv = niri.out;
+    replacements = [
+      {
+        oldDependency = pkgs.libinput.out;
+        newDependency = libinput.out;
+      }
+    ];
+  };
 in
 {
-  imports = lib.optional useNoctalia inputs.noctalia-greeter.nixosModules.default;
+  imports = [ ./options.nix ];
 
   nix.settings = lib.mkIf useNoctalia {
     substituters = [ "https://noctalia.cachix.org" ];
@@ -43,9 +50,28 @@ in
 
   programs.niri = {
     enable = true;
-    package = niri.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ../../patch/niri/three-finger-drag.patch ];
-    });
+    package =
+      if !macbookTouchpad then
+        niri
+      else
+        withTouchpad.overrideAttrs (old: {
+          inherit (niri) meta pname version;
+          passthru = niri.passthru // {
+            inherit (niri) doc;
+            unwrapped = niri;
+          };
+          # replaceDirectDependencies uses runCommandLocal by default.
+          allowSubstitutes = true;
+          preferLocalBuild = false;
+          disallowedRequisites = [ pkgs.libinput.out ];
+          buildCommand = old.buildCommand + ''
+            cmp ${pkgs.libinput.dev}/include/libinput.h ${libinput.dev}/include/libinput.h
+            test "$(${pkgs.patchelf}/bin/patchelf --print-soname ${pkgs.libinput.out}/lib/libinput.so)" \
+              = "$(${pkgs.patchelf}/bin/patchelf --print-soname ${libinput.out}/lib/libinput.so)"
+            LD_TRACE_LOADED_OBJECTS=1 "$out/bin/niri" | grep -F '=> ${libinput.out}/lib/libinput.so.'
+            LD_BIND_NOW=1 "$out/bin/niri" --version
+          '';
+        });
     useNautilus = !useNoctalia;
   };
 
@@ -69,20 +95,19 @@ in
       size = cursorSize;
     };
 
-    imports =
-      with unit.home;
-      let
-        features = { inherit battery bluetooth brightness; };
-      in
-      if useNoctalia then
-        [ (noctalia features) ]
-      else
-        [
-          (waybar-niri features)
-          fuzzel
-          swaync
-          wpaperd
-        ];
+    unit = {
+      noctalia = lib.mkIf useNoctalia {
+        enabled = true;
+        inherit battery bluetooth brightness;
+      };
+      waybar-niri = lib.mkIf (!useNoctalia) {
+        enabled = true;
+        inherit battery bluetooth brightness;
+      };
+      fuzzel.enabled = !useNoctalia;
+      swaync.enabled = !useNoctalia;
+      wpaperd.enabled = !useNoctalia;
+    };
 
     home.packages = with pkgs; [
       qt6.qtwayland

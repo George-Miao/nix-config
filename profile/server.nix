@@ -1,0 +1,3 @@
+{
+  profile.core.enabled = true;
+}

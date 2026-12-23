@@ -1,7 +1,6 @@
 {
   pkgs,
   lib,
-  unit,
   ...
 }:
 let
@@ -94,11 +93,9 @@ in
   };
 
   home-manager.users.pop = {
-    imports = with unit.home; [
-      waybar-hyprland
-      fuzzel
-      swaync
-    ];
+    unit.waybar-hyprland.enabled = true;
+    unit.fuzzel.enabled = true;
+    unit.swaync.enabled = true;
 
     home = {
       packages = with pkgs; [

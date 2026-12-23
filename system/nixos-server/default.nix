@@ -1,16 +1,6 @@
 {
-  unit,
-  ...
-}:
-{
-  imports = [
-    ../shared
-    ../shared/nixos.nix
-    (import ../shared/sops.nix { desktop = false; })
-    unit.sys.sshd
-  ];
+  imports = [ (import ../shared/sops.nix { desktop = false; }) ];
 
-  home-manager.users.pop = {
-    imports = [ unit.preset.server ];
-  };
+  unit.sshd.enabled = true;
+  home-manager.users.pop.profile.server.enabled = true;
 }

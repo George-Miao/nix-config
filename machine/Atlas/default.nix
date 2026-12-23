@@ -1,11 +1,8 @@
-{ unit, ... }:
 {
-  imports = [
-    unit.sys.btrfs
-    unit.sys.nvidia
+  imports = [ ./hardware.nix ];
 
-    ./hardware.nix
-  ];
+  unit.btrfs.enabled = true;
+  unit.nvidia.enabled = true;
 
   home-manager.users.pop.imports = [ ./hyprland.nix ];
 

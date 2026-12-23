@@ -1,16 +1,18 @@
-settings:
 {
+  config,
   inputs,
+  lib,
   pkgs,
-  system,
   ...
 }:
 let
-  cfg = builtins.toFile "forrit.json" (builtins.toJSON settings);
+  cfg = (pkgs.formats.json { }).generate "forrit.json" config.unit.forrit.settings;
   forrit-server = inputs.forrit.outputs.forrit-server."x86_64-linux";
 in
 {
-  systemd.user.services.forrit-server = {
+  options.unit.forrit.settings = lib.mkOption { type = (pkgs.formats.json { }).type; };
+
+  config.systemd.user.services.forrit-server = {
     Unit.Description = "Bangumi tracker and downloader";
 
     Install.WantedBy = [ "default.target" ];

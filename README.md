@@ -63,8 +63,9 @@ nix build .#proxmox-lxc
 ## Architecture
 
 - `flake.nix` defines the flake inputs, system builders, packages and deployment targets. It passes shared arguments to system modules and Home Manager.
-- `unit/home/` contains Home Manager modules. `unit/sys/` contains system modules. `unit/default.nix` imports them and defines the `bare`, `core`, `local`, `server` and `gui` presets.
-- `system/shared/` contains common settings. `system/darwin/`, `system/nixos-desktop/` and `system/nixos-server/` select presets and platform defaults.
-- `machine/<Host>/` contains hardware, network and service settings for one machine.
+- `machine.<Host>.profile` in `flake.nix` selects a system directory under `system/`. The flake loads `machine/<Host>/default.nix` and `system/shared/` alongside it. Set `machine.<Host>.deploy` to the deployment hostname for a deploy-rs target.
+- `profile/` contains composable Home Manager profiles. For example, `profile.gui.enabled = true;` enables the GUI defaults. Set `unit.tern.enabled = false;` in the same Home Manager configuration to override just Tern.
+- `unit/sys/` (NixOS and macOS) is separate from `unit/home/` (Home Manager). Use `unit.sshd.enabled = true;` in a NixOS module or `home-manager.users.pop.unit.tern.enabled = true;` for a user.
+- A unit can be `<name>.nix` or `<name>/default.nix`. Both get `unit.<name>.enabled`, off by default. Keep patches, scripts and helper modules beside `default.nix` and reference them with relative paths. Only the entry point is discovered. Options and imports are unconditional, so use switches rather than imports to enable other units.
 - `util/` contains shared Nix functions. The flake imports each `.nix` file as `util.<name>`.
 - `static/` contains public files, including GPG and SSH public keys.

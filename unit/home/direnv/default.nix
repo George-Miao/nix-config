@@ -7,7 +7,7 @@
     nix-direnv.package = pkgs.nix-direnv.overrideAttrs (old: {
       # Patch the original script before resholve resolves its commands.
       src = old.src.overrideAttrs (src: {
-        patches = (src.patches or [ ]) ++ [ ../../patch/nix-direnv/refresh-gcroot-symlinks.patch ];
+        patches = (src.patches or [ ]) ++ [ ./refresh-gcroot-symlinks.patch ];
       });
     });
   };

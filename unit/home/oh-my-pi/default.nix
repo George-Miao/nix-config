@@ -56,12 +56,12 @@ let
     {
       name = "pi-web-access";
       version = "0.17.1";
-      patch = ../../patch/pi-web-access/omp-tui.patch;
+      patch = ./pi-web-access/omp-tui.patch;
     }
     {
       name = "@juicesharp/rpiv-ask-user-question";
       version = "2.9.0";
-      patch = ../../patch/rpiv-ask-user-question/omp-tui.patch;
+      patch = ./rpiv-ask-user-question/omp-tui.patch;
     }
     # 2.13.1 needs ModelRegistry.streamSimple, which OMP does not expose.
     {
@@ -69,8 +69,8 @@ let
       version = "2.4.0";
       # Cancel before OMP's message_end deadline so pending batches can retry.
       patch = pkgs.concatText "pi-condense-omp.patch" [
-        ../../patch/pi-condense/omp-tui.patch
-        ../../patch/pi-condense/message-end-timeout.patch
+        ./pi-condense/omp-tui.patch
+        ./pi-condense/message-end-timeout.patch
       ];
     }
   ];
@@ -82,7 +82,7 @@ let
       rev = "25ec0d0a153836bf8a2971ac3af0d91ef1775146";
       hash = "sha256-s/xtLf7m+A8qDsE4D5+M8pz1kVQVJYGYoSWcYVHFhSU=";
     };
-    patches = [ ../../patch/omp-antigravity/auto-mode.patch ];
+    patches = [ ./omp-antigravity/auto-mode.patch ];
   };
   configFile = (pkgs.formats.yaml { }).generate "omp-config.yml" {
     advisor.enabled = true;
@@ -297,6 +297,8 @@ in
       ".omp/agent/APPEND_SYSTEM.md".text =
         config.agent.context
         + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+
+          Run resource-intensive batch tasks with `bg-run` when available.
 
           For screenshots in a niri session, read and use the niri-screenshot skill. Do not use computer-use tools to capture screenshots, including screenshot_after.
         '';

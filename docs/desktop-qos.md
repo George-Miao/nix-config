@@ -1,6 +1,22 @@
 # Desktop QoS on NixOS: Akan pilot
 
-**Goal:** keep input, window switching, typing, audio and ordinary application launches responsive during builds and syncs. Let batch work use the entire idle machine where practical. Do not prioritize whichever PID happens to own the focused window: the compositor, audio server, input methods and browser subprocesses often do the work for it. This is a deployment plan, not active configuration.
+**Goal:** keep input, window switching, typing, audio and ordinary application launches responsive during builds and syncs. Let batch work use the entire idle machine where practical. The opt-in policy is configured for Akan only. The measurements below are the pre-policy baseline, not results.
+
+## Choosing a priority while developing
+
+Run `cargo check`, `npm run dev` and other commands you are waiting on normally. Use `bg-run cargo test --workspace` or `bg-run npm run build` for work you want to yield to the desktop. `bg-run` is synchronous: the job keeps your terminal, directory and environment, and returns its own exit status. Use the shell's `&` separately if you want the prompt back.
+
+On Akan, `desktop-qos.service` sleeps until a process launches, niri reports a window change or the kernel signals CPU pressure. It batches events and checks at most once every two seconds. Timed checks continue during CPU sampling, priority recovery and briefly after moving a job. Short jobs can finish before a check.
+
+Cargo builds and tests, compiler workers, Ninja and Node package builds move into `background.slice`. `cargo check`, language servers, plain Node processes and dev servers stay at normal priority. Only the job and its children move, not the shell, editor or other terminal tabs. Use `bg-run` for immediate placement or `systemd-run --user --scope --slice=app.slice --expand-environment=no -- COMMAND` to opt out. Existing services, explicit scopes and remote jobs are outside automatic classification.
+
+For other jobs, the classifier only considers background terminal jobs launched by a shell, with no niri window. They must use at least 60% of a core for eight seconds while CPU pressure (`some avg10`) is at least 5% or a game is running. Bringing a job to the foreground (`fg`) or opening a window restores normal priority at the next sample. Otherwise it returns to normal after 30 seconds without contention or with CPU use below 10% of a core. This heuristic is disabled without niri.
+
+Steam's `reaper SteamLaunch AppId=...` process and its game tree, including Proton, get `game.slice` even when unfocused. A `steam_app_<id>` window can also identify a game. The Steam client, downloads and web helpers do not get the boost. No launch options are needed. Scopes disappear when their last process exits. The kernel redistributes idle CPU time; these are not CPU caps, GPU settings or realtime priorities.
+
+Gamescope itself runs in `session.slice`. The dedicated Gamescope login starts Steam separately in `app.slice`. When using `gamescope -- %command%` in Steam, the game stays in `game.slice`. Wrapping a regular desktop command in Gamescope does not give that command compositor priority.
+
+Inspect `systemctl --user status desktop-qos.service`, `systemctl --user list-units 'qos-*.scope'` and `/proc/$PID/cgroup`. Stopping the classifier stops new moves; it does not kill or reschedule existing scopes.
 
 ## What the running machine tells us
 
@@ -17,31 +33,36 @@ These are observations, not permanent settings. Baseline commands: `systemd-cgls
 
 ## 1. Place work before imposing limits
 
-Pilot only on Akan. Add one opt-in `unit/sys/desktop-qos.nix`, imported by `machine/Akan/default.nix`. Put the system slices, daemon placement and Akan-specific Nix concurrency there. Configure the *user* units through Home Manager or NixOS `systemd.user` drop-ins, not a parallel launcher for existing services. Keep policy off servers, Darwin and other desktops until tested.
+Akan sets `unit.desktop-qos.enabled = true;`. Other desktops, servers and Darwin keep their existing policy. No service needs a second launcher.
 
-| Work | Proposed placement | Initial CPU policy |
+| Work | Placement | Initial CPU weight |
 |---|---|---|
-| Niri, session plumbing, PipeWire | Existing user `session.slice` | 200 |
-| Browser, editor, terminals, interactive language server and ordinary GUI services | Existing user `app.slice` | Keep 100 |
-| Syncthing and explicitly launched user batch jobs | Existing user `background.slice` | Keep 30 |
-| Nix daemon and local builders, plus confirmed noninteractive maintenance | New top-level **system** `batch.slice` | 25 against root siblings `user.slice` and `system.slice` (normally 100 each) |
+| Niri, Gamescope, Fcitx 5, session services, PipeWire | User `session.slice` | 200 |
+| Steam game processes | User `game.slice` | 180 |
+| Browser, editor, terminals, interactive language server and ordinary GUI services | User `app.slice` | 100 |
+| Syncthing, Maestral, `bg-run` and automatically classified batch jobs | User `background.slice` | 30 |
+| Nix daemon and its builders, Nix GC and optimisation, Btrfs scrub and SSD trim services | System `batch.slice` | 25 against root siblings `user.slice` and `system.slice` (normally 100 each) |
 | Networking, login, secrets, system D-Bus, systemd itself | Existing system placements | Unchanged |
 
 CPU weights are **relative among competing siblings**, not percentages of the laptop or core reservations. User `background.slice` and system `batch.slice` do not compete directly. A lone runnable class can use otherwise idle CPUs; parallelism limits below are a separate tradeoff. Do not cap `user.slice`, boost all of `system.slice`, change CPU affinity on hybrid cores or set `CPUQuota` on the compositor.
 
-Implementation anchors: `systemd.slices.batch.sliceConfig.CPUWeight = 25;`, `systemd.services.nix-daemon.serviceConfig.Slice = "batch.slice";`, and the user Syncthing service's `Service.Slice = "background.slice"`. Keep the existing daemon `Nice=5` for the first comparison. Verify that the user unit override merges with the existing Syncthing module. Check `systemctl --user show syncthing.service -p Slice` and `/proc/<builder-pid>/cgroup` during a build. Move the Nix daemon **between builds**: applying a placement change may restart it.
+Switch **between builds**, since moving the Nix daemon may restart it. Log out and back in before testing the session if running services have not moved. Check `systemctl --user show syncthing.service maestral.service app-org.fcitx.Fcitx5@autostart.service -p Id -p Slice`, `systemctl show nix-daemon.service -p ControlGroup -p Nice` and `/proc/<builder-pid>/cgroup` during a build.
 
-For a local compiler, test runner, indexer or encoder launched from a terminal, use `systemd-run --user --scope --slice=background.slice -- cargo build` (substitute the real command). This preserves terminal I/O without classifying the shell, Zellij or editor as batch. Run it *on the host doing the work*: local settings do not schedule remote SSH jobs. A detached long-running service should have its own named unit. Inspect Docker/Waydroid payload cgroups separately; moving `dockerd` or a launcher does not necessarily move the workloads. Do not put an interactive Android app in batch because its parent is a container.
+After activation, Akan's `rb` asks the daemon to build, leaving the switch itself outside the batch group. Other privileged commands can bypass the daemon through direct store access. Use `sudo NIX_REMOTE=daemon nix build ...` when a privileged build is necessary. A user scope around a client does not move existing daemons, Docker containers or Waydroid payloads.
 
-Also check local-store operations: a privileged Nix command with direct store access can build outside `nix-daemon.service`. Classify that invocation separately if its workers are outside `batch.slice`. Do not move an entire activation, including unrelated service restarts, into a build-only containment policy.
 ## 2. Control Nix fan-out
 
-First trial: `nix.settings.max-jobs = 2; nix.settings.cores = 4;`. This means at most two simultaneous local derivations and a four-core hint to cooperating builders, **not** an eight-thread hard cap. Linkers, tests and build tools may ignore the hint or allocate large amounts of RAM. Nix client-side scheduling and remote builders are not a substitute for checking the daemon's actual cgroup. Interactive `nix develop` requests may queue behind long daemon jobs; that is a known cost, not a reason to demote the shell itself.
+Akan sets `nix.settings.max-jobs = 2;` and leaves `cores` at the NixOS default of `0`. Each of the two concurrent builds can use all available cores. They share the same low-priority slice and can oversubscribe the CPU. Interactive `nix develop` requests may queue behind long daemon jobs.
 
-If two simultaneous heavy link steps still cause reclaim or long stalls, test `1 × 4` before imposing memory limits. If responsiveness passes but idle build time suffers, try `3 × 4`. Compare both wall time and UI latency on the **same uncached work**; do not compare a rebuild with a cache hit. For large recurring builds, a remote builder is preferable to permanently reserving cores on a laptop.
+If simultaneous heavy link steps cause reclaim or long stalls, try `max-jobs = 1` before imposing memory limits. Compare wall time and UI latency on the **same uncached work**; do not compare a rebuild with a cache hit.
 
 `max-jobs` is a scheduling setting, not a host-wide semaphore across all independent Nix invocations. Check the aggregate under concurrent clients.
+
 ## 3. Treat disk, memory and other bottlenecks separately
+
+Use `systemd-cgtop --depth=6 -i` for per-group traffic, `iostat -xz 1` for device queues and `pidstat -d 1` for processes. Compare with `vmstat 1` and `pw-top`. I/O accounting does not throttle or record a history. No collection service is needed.
+
+Akan has **no disk cap or memory threshold by default**. Test one change at a time on the identified producer. For example, `systemd.slices.batch.sliceConfig.MemoryHigh = "16G";` tests a soft batch budget. Use `systemd.services.nix-gc.serviceConfig.IOWriteBandwidthMax` for a measured GC write bottleneck, not for traffic from unrelated services. For a user job, `systemd-run --user --scope --slice=background.slice --expand-environment=no -p MemoryHigh=4G -- COMMAND` confines a trial to one command tree. These example sizes are not universal settings.
 
 **Disk.** First attribute I/O using per-cgroup `io.stat` deltas, per-cgroup `io.pressure`, device latency/queue depth (`iostat -xz 1` if available), and changes in `pswpin`/`pswpout` in `/proc/vmstat`. Check `lsblk` for the backing device and correlate with the foreground stall. Compare compile, link, sync and GC phases. Keep existing scheduled optimisation off-hours and run bulk copies/backup/GC outside interactive periods where practical. Timers can catch up after boot; audit the *service* they launch. Btrfs supports cgroup writeback but shared inodes, filesystem metadata and swap I/O complicate attribution.
 

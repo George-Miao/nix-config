@@ -1,94 +1,88 @@
 {
+  config,
   pkgs,
   lib,
-  unit,
   inputs,
+  util,
   ...
 }:
 {
-  imports =
-    let
-      kdl = inputs.nix-kdl.kdl;
-      niri = unit.sys.niri {
-        battery = true;
-        bluetooth = true;
-        brightness = true;
-        display = with kdl.dsl; [
-          (n "output" "China Star Optoelectronics Technology Co., Ltd MND508ZB1-1 Unknown" [
-            (n "scale" 1.7)
-          ])
-        ];
-        extraKeybinds = with kdl.dsl; [
-          (n "Mod+L"
-            {
-              hotkey-overlay-title = "Lock the Computer";
-              repeat = false;
-            }
-            [
-              (n "spawn" (lib.getExe pkgs.swaylock-effects) "--screenshots" "--effect-blur" "10x10")
-            ]
-          )
-          (n "XF86AudioPrev" { allow-when-locked = true; } [
-            (n "spawn" (lib.getExe pkgs.playerctl) "previous")
-          ])
-          (n "XF86AudioPlay" { allow-when-locked = true; } [
-            (n "spawn" (lib.getExe pkgs.playerctl) "play-pause")
-          ])
-          (n "XF86AudioNext" { allow-when-locked = true; } [
-            (n "spawn" (lib.getExe pkgs.playerctl) "next")
-          ])
-          (n "XF86MonBrightnessDown" { allow-when-locked = true; } [
-            (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "5%-")
-          ])
-          (n "XF86MonBrightnessUp" { allow-when-locked = true; } [
-            (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "+5%")
-          ])
-          (n "XF86RFKill"
-            {
-              allow-when-locked = true;
-              repeat = false;
-            }
-            [
-              (n "spawn" (lib.getExe' pkgs.util-linux "rfkill") "toggle" "all")
-            ]
-          )
-          (n "XF86AudioMedia" { repeat = false; } [
-            (n "spawn" (lib.getExe pkgs.playerctl) "play-pause")
-          ])
-        ];
-        gestureSwipeFingers = 4;
-        gaps = 5;
-        macbookTouchpad = true;
-        swapCaps = true;
-        threeFingerDrag = true;
-      };
-      scrutiny = unit.sys.scrutiny {
-        devices = [
-          # "/dev/nvme0"
-        ];
-      };
-    in
-    with unit.sys;
-    [
-      inputs.disko.nixosModules.disko
-      inputs.nixos-hardware.nixosModules.framework-intel-core-ultra-series3
+  imports = [
+    inputs.disko.nixosModules.disko
+    inputs.nixos-hardware.nixosModules.framework-intel-core-ultra-series3
+    ./disk.nix
+    ./hardware.nix
+  ];
 
-      fprintd
-      logitech
-      atd
-      btrfs
-      steam
+  unit = {
+    fprintd.enabled = true;
+    logitech.enabled = true;
+    atd.enabled = true;
+    btrfs.enabled = true;
+    desktop-qos.enabled = true;
+    steam.enabled = true;
+    swaylock.enabled = true;
+    scrutiny.enabled = true;
 
-      niri
-      swaylock
-      scrutiny
-
-      ./disk.nix
-      ./hardware.nix
-    ];
+    niri = {
+      enabled = true;
+      battery = true;
+      bluetooth = true;
+      brightness = true;
+      display = with inputs.nix-kdl.kdl.dsl; [
+        (n "output" "China Star Optoelectronics Technology Co., Ltd MND508ZB1-1 Unknown" [
+          (n "scale" 1.7)
+        ])
+      ];
+      extraKeybinds = with inputs.nix-kdl.kdl.dsl; [
+        (n "Mod+L"
+          {
+            hotkey-overlay-title = "Lock the Computer";
+            repeat = false;
+          }
+          [
+            (n "spawn" (lib.getExe pkgs.swaylock-effects) "--screenshots" "--effect-blur" "10x10")
+          ]
+        )
+        (n "XF86AudioPrev" { allow-when-locked = true; } [
+          (n "spawn" (lib.getExe pkgs.playerctl) "previous")
+        ])
+        (n "XF86AudioPlay" { allow-when-locked = true; } [
+          (n "spawn" (lib.getExe pkgs.playerctl) "play-pause")
+        ])
+        (n "XF86AudioNext" { allow-when-locked = true; } [
+          (n "spawn" (lib.getExe pkgs.playerctl) "next")
+        ])
+        (n "XF86MonBrightnessDown" { allow-when-locked = true; } [
+          (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "5%-")
+        ])
+        (n "XF86MonBrightnessUp" { allow-when-locked = true; } [
+          (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "+5%")
+        ])
+        (n "XF86RFKill"
+          {
+            allow-when-locked = true;
+            repeat = false;
+          }
+          [
+            (n "spawn" (lib.getExe' pkgs.util-linux "rfkill") "toggle" "all")
+          ]
+        )
+        (n "XF86AudioMedia" { repeat = false; } [
+          (n "spawn" (lib.getExe pkgs.playerctl) "play-pause")
+        ])
+      ];
+      gestureSwipeFingers = 4;
+      gaps = 5;
+      macbookTouchpad = true;
+      swapCaps = true;
+      threeFingerDrag = true;
+    };
+  };
 
   home-manager.users.pop = {
-    imports = [ unit.home.network-manager-applet ];
+    unit.network-manager-applet.enabled = true;
+    unit.wluma.enabled = true;
     home.packages = [ pkgs.osu-lazer-bin ];
 
     services.swayidle = {
@@ -96,44 +90,25 @@
       events.before-sleep = "${lib.getExe pkgs.swaylock-effects} --daemonize --screenshots --effect-blur 10x10";
     };
 
-    services.wluma = {
-      enable = true;
-      # https://github.com/NixOS/nixpkgs/pull/596513
-      package = pkgs.wluma.overrideAttrs (
-        final: old: {
-          version = "5.0.4";
-          src = pkgs.fetchFromGitHub {
-            owner = "max-baz";
-            repo = "wluma";
-            tag = final.version;
-            hash = "sha256-74DUlFkLK4RncESgKTmUfLH6aZPnDPzrISpJ8OKc0sg=";
-          };
-          cargoHash = "sha256-SQwtziGI8/RLynrj6dqTsqqmBlYFU/wfnBfrkyiYK0k=";
-          nativeBuildInputs = lib.remove pkgs.marked-man old.nativeBuildInputs;
-          buildInputs = old.buildInputs ++ [ pkgs.pipewire ];
-          patches = (old.patches or [ ]) ++ [ ../../patch/wluma/backlight.patch ];
+    services.wluma.settings = {
+      als.iio.path = "/sys/bus/iio/devices";
+      # Keep automatic brightness limited to the panel, as before wluma 5.
+      idle.enabled = false;
+      keyboard = [
+        {
+          name = "chromeos::kbd_backlight";
+          path = "/sys/class/leds/chromeos::kbd_backlight";
+          enabled = false;
         }
-      );
-      settings = {
-        als.iio.path = "/sys/bus/iio/devices";
-        # Keep automatic brightness limited to the panel, as before wluma 5.
-        idle.enabled = false;
-        keyboard = [
-          {
-            name = "chromeos::kbd_backlight";
-            path = "/sys/class/leds/chromeos::kbd_backlight";
-            enabled = false;
-          }
-        ];
-        output.backlight = [
-          {
-            name = "eDP-1";
-            capturer = "none";
-            gamma = false;
-            path = "/sys/class/backlight/intel_backlight";
-          }
-        ];
-      };
+      ];
+      output.backlight = [
+        {
+          name = "eDP-1";
+          capturer = "none";
+          gamma = false;
+          path = "/sys/class/backlight/intel_backlight";
+        }
+      ];
     };
     programs.alacritty.settings.font.size = lib.mkForce 11;
     programs.ghostty.settings.font-size = lib.mkForce 11;

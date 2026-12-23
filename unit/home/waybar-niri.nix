@@ -1,15 +1,15 @@
 {
-  battery ? false,
-  bluetooth ? false,
-  brightness ? false,
-}:
-{
+  config,
   lib,
   pkgs,
   util,
   ...
 }:
+let
+  inherit (config.unit.waybar-niri) battery bluetooth brightness;
+in
 {
+  imports = [ { options.unit.waybar-niri = util.panel-options lib; } ];
   home.packages = lib.optional bluetooth pkgs.bluetooth-manager-sidebar;
 
   programs.waybar = {

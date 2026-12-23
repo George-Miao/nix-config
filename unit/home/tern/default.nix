@@ -90,9 +90,8 @@ in
 {
   home.packages = [ pkgs.tern ];
 
-  home.file."${configDir}/themes/everforest-light.css".source =
-    ../../static/tern/themes/everforest-light.css;
-  home.file."${configDir}/plugins/zellij".source = ../../static/tern/plugins/zellij;
+  home.file."${configDir}/themes/everforest-light.css".source = ./themes/everforest-light.css;
+  home.file."${configDir}/plugins/zellij".source = ./plugins/zellij;
 
   # Keep settings writable for Tern, but restore the full Nix configuration on activation.
   home.activation.ternSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (

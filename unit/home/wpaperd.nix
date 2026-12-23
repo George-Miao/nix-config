@@ -7,9 +7,7 @@ let
   home = nixosConfig.users.users.pop.home;
 in
 {
-  imports = [
-    ./pop-wallpaper.nix
-  ];
+  unit.pop-wallpaper.enabled = true;
 
   services.wpaperd = {
     enable = true;
