@@ -58,6 +58,7 @@ in
           inherit (niri) meta pname version;
           passthru = niri.passthru // {
             inherit (niri) doc;
+            inherit libinput;
             unwrapped = niri;
           };
           # replaceDirectDependencies uses runCommandLocal by default.

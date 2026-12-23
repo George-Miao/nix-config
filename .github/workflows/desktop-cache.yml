@@ -1,0 +1,55 @@
+name: Cache patched NixOS desktop packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - flake.lock
+      - "**/*.nix"
+      - "**/*.patch"
+      - static/pop.cachix.pub
+      - .github/workflows/desktop-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-cache
+  cancel-in-progress: false
+
+jobs:
+  cache:
+    if: github.repository == 'George-Miao/nix-config' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Build patched packages used by NixOS desktops
+        shell: bash
+        run: |
+          nix build --no-update-lock-file --out-link "$RUNNER_TEMP/desktop-cache" \
+            --extra-substituters https://pop.cachix.org --extra-trusted-public-keys "$(<static/pop.cachix.pub)" \
+            .#desktop-cache
+          paths="$RUNNER_TEMP/desktop-paths"
+          realpath -e "$RUNNER_TEMP/desktop-cache"/*/* | sort -u > "$paths"
+
+          # Cachix walks runtime closures. Require every other path to be on its default upstream.
+          nix path-info --recursive --sigs --stdin < "$paths" |
+            awk '!/cache\.nixos\.org-1:/ { print $1 }' |
+            sort -u > "$RUNNER_TEMP/unsigned"
+          comm -23 "$RUNNER_TEMP/unsigned" "$paths" |
+            nix path-info --store https://cache.nixos.org --stdin > /dev/null
+
+      - name: Publish patched outputs to pop
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHIX_SIGNING_KEY: ${{ secrets.CACHIX_SIGNING_KEY }}
+        run: |
+          : "${CACHIX_AUTH_TOKEN:?Set the pop cache write token in repository secrets}"
+          : "${CACHIX_SIGNING_KEY:?Set the pop signing key in repository secrets}"
+          nix shell --inputs-from . nixpkgs#cachix --command cachix push pop < "$RUNNER_TEMP/desktop-paths"

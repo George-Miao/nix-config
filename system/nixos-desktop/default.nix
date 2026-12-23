@@ -32,6 +32,7 @@ in
 {
   imports = [
     (import ../shared/sops.nix { desktop = true; })
+    ./cache.nix
     ./fonts.nix
     ./xdg.nix
   ];

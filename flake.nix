@@ -123,9 +123,11 @@
         consts = {
           gpg = readFile "${self}/static/gpg.pub";
           ssh = readFile "${self}/static/ssh.pub";
+          popCachix = lib.trim (readFile "${self}/static/pop.cachix.pub");
         };
         discover = import ./unit;
         machines = config.machine;
+        desktops = lib.filterAttrs (_: machine: machine.profile == "nixos-desktop") machines;
         util =
           nixpkgs.lib.mapAttrs'
             (
@@ -318,6 +320,11 @@
                     ./machine/ProxmoxLXC
                   ];
                 };
+              }
+              // lib.optionalAttrs (system == "x86_64-linux") {
+                desktop-cache = pkgs.linkFarm "desktop-cache" (
+                  lib.mapAttrs (name: _: self.nixosConfigurations.${name}.config.system.build.desktop-cache) desktops
+                );
               };
             };
 
