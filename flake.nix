@@ -24,7 +24,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    flakes.url = "github:George-Miao/flakes";
+    flakes = {
+      url = "github:George-Miao/flakes";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+    };
 
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -155,15 +159,10 @@
             };
 
             nixpkgs.overlays = [
-              # Use the overlay's locked Nixpkgs with the host's license policy.
+              # Bind flake recipes to the package set before this overlay.
               (
                 final: prev:
-                flakes.overlays.default final (
-                  import flakes.inputs.nixpkgs {
-                    inherit (prev.stdenv.hostPlatform) system;
-                    config.allowUnfree = prev.config.allowUnfree;
-                  }
-                )
+                flakes.overlays.default final (prev // { callPackage = prev.lib.callPackageWith prev; })
               )
               nix-skills.overlays.default
             ];
