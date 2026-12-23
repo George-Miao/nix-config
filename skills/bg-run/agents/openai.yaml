@@ -1,0 +1,4 @@
+interface:
+  display_name: "Background Workloads"
+  short_description: "Give interactive work priority over batch jobs"
+  default_prompt: "Use $bg-run to run this batch job at lower priority and report the result."
