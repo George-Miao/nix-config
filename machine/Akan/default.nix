@@ -114,6 +114,23 @@
     programs.ghostty.settings.font-size = lib.mkForce 11;
   };
 
+  # Only public package outputs belong here. CI publishes their runtime closures.
+  system.build.akan-cache =
+    let
+      home = config.home-manager.users.pop;
+      niri = config.programs.niri.package;
+    in
+    pkgs.linkFarm "akan-cache" {
+      inherit niri;
+      # The compiled binary is a build input, not a runtime dependency of the rewrite.
+      niri-base = niri.unwrapped or niri;
+      wluma = home.services.wluma.package;
+      mailspring = home.unit.mailspring.package;
+      fzf = home.programs.fzf.package;
+      age-plugin-yubikey = util.age-plugin-yubikey pkgs;
+      tamesu = inputs.tamesu.packages.${pkgs.stdenv.hostPlatform.system}.tamesu;
+    };
+
   system.stateVersion = "26.05";
 
   networking.hostName = "Akan";

@@ -1,4 +1,9 @@
-{ pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   mailspring = pkgs.mailspring.overrideAttrs (old: {
     # Ignore another Nix generation's Electron path on a second launch.
@@ -16,7 +21,10 @@ let
   });
 in
 {
-  home.packages = [
-    mailspring
-  ];
+  options.unit.mailspring.package = lib.mkOption {
+    type = lib.types.package;
+    default = mailspring;
+  };
+
+  config.home.packages = [ config.unit.mailspring.package ];
 }
