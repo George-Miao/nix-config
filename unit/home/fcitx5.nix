@@ -1,29 +1,93 @@
 { pkgs, ... }:
+let
+  slang = "https://raw.githubusercontent.com/zhangzixin1221/rime-dict/c1bd0c8865e795689547d3315908be5acf0d5c32/cn_dicts";
+  meme = pkgs.fetchurl {
+    url = "${slang}/meme.dict.yaml";
+    hash = "sha256-fgSrsW2FGItj8Mv6/ThnJQAYn1QVA1g0h8ZyjTP18Hg=";
+  };
+  hot = pkgs.fetchurl {
+    url = "${slang}/cell_hot.dict.yaml";
+    hash = "sha256-9gvEQAS7lMtOlcMZ2gJzF4fmhFk3MbAmI+jLGmZ31YA=";
+  };
+  daily = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/2ouf3i/rime-hotwords-dict/cab32a72cf6b5249a8cb6dddf951612a86ce7361/inputs/2026-12-20-ranked/everyday-phrases.txt";
+    hash = "sha256-Sg8FafZ0E6OAS4aXToDjVFFDItqhzKD1tedL3H4rJYs=";
+  };
+
+  # Keep only new headwords, at the same weight as Ice's extension table.
+  # Ninan puts pinyin in column 3 instead of column 2.
+  iceDictionary = pkgs.runCommand "rime_ice.dict.yaml" { } ''
+    cd ${pkgs.rime-ice}/share/rime-data
+    mapfile -t tables < <(sed -nE 's|^  - (cn_dicts/[^ ]+).*|\1.dict.yaml|p' rime_ice.dict.yaml)
+    cat rime_ice.dict.yaml > "$out"
+    awk -F '\t' '
+      /^#/ { next }
+      code && NF >= 2 { extra[$1] = $code }
+      !code { delete extra[$1] }
+      END {
+        for (word in extra) print word "\t" extra[word] "\t100"
+      }
+    ' code=2 ${pkgs.rime-moegirl}/share/rime-data/moegirl.dict.yaml ${hot} ${meme} \
+      code=3 ${daily} \
+      code=0 rime_ice.dict.yaml "''${tables[@]}" | LC_ALL=C sort >> "$out"
+  '';
+
+  nicoPixiv = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/ncaq/dic-nico-intersection-pixiv/4f70c459a3ae9792ba66c857d892d6e353dd3598/public/dic-nico-intersection-pixiv-google.txt";
+    hash = "sha256-8IFLbi3lMC2MRIMQZrhRGho0E1bTjTHkUIyeMfcRIx8=";
+  };
+
+  # UT merges every mozcdic-ut-*.txt.bz2 in its inputs. Use the same initial
+  # cost as Japanese Wikipedia and let UT deduplicate and rank both lists.
+  mozc = pkgs.mozc-ut.override {
+    mozcdic-ut-jawiki = pkgs.mozcdic-ut-jawiki.overrideAttrs {
+      postInstall = ''
+        awk -F '\t' 'NF == 4 { print $1 "\t0000\t0000\t8000\t" $2 }' ${nicoPixiv} \
+          | bzip2 > "$out/mozcdic-ut-nico-pixiv.txt.bz2"
+      '';
+    };
+  };
+in
 {
+  xdg.dataFile."fcitx5/rime/rime_ice.dict.yaml".source = iceDictionary;
+  xdg.dataFile."fcitx5/rime/default.custom.yaml".text = ''
+    patch:
+      __include: rime_ice_suggestion:/
+      schema_list:
+        - schema: double_pinyin
+      menu/page_size: 7
+      ascii_composer/switch_key/Shift_L: noop
+      ascii_composer/switch_key/Shift_R: noop
+      key_binder/bindings:
+        - { when: has_menu, accept: Tab, send: Down }
+        - { when: has_menu, accept: Shift+Tab, send: Up }
+        - { when: has_menu, accept: Up, send: Page_Up }
+        - { when: has_menu, accept: Down, send: Page_Down }
+        - { when: has_menu, accept: minus, send: Page_Up }
+        - { when: has_menu, accept: equal, send: Page_Down }
+  '';
+
   i18n.inputMethod = {
     enable = true;
     type = "fcitx5";
     fcitx5 = {
       waylandFrontend = true;
       addons = with pkgs; [
-        qt6Packages.fcitx5-chinese-addons
+        (fcitx5-rime.override { rimeDataPkgs = [ rime-ice ]; })
         libsForQt5.fcitx5-qt
         fcitx5-gtk
-        fcitx5-mozc
+        (fcitx5-mozc.override { inherit mozc; })
       ];
       settings = {
         globalOptions = {
           "Hotkey" = {
-            "EnumerateWithTriggerKeys" = true;
+            "TriggerKeys" = "";
             "ModifierOnlyKeyTimeout" = 250;
           };
-          "Hotkey/TriggerKeys" = {
+          "Hotkey/EnumerateForwardKeys" = {
             "0" = "Super+space";
           };
-          "Hotkey/EnumerateGroupForwardKeys" = {
-            "0" = "Super+space";
-          };
-          "Hotkey/EnumerateGroupBackwardKeys" = {
+          "Hotkey/EnumerateBackwardKeys" = {
             "0" = "Shift+Super+space";
           };
           "Hotkey/PrevPage" = {
@@ -62,14 +126,14 @@
           "Groups/0" = {
             Name = "Default";
             "Default Layout" = "us";
-            DefaultIM = "shuangpin";
+            DefaultIM = "rime";
           };
           "Groups/0/Items/0" = {
             Name = "keyboard-us";
             Layout = "";
           };
           "Groups/0/Items/1" = {
-            Name = "shuangpin";
+            Name = "rime";
             Layout = "";
           };
           "Groups/0/Items/2" = {
@@ -104,106 +168,6 @@
               LongPressBlocklist = {
                 "0" = "konsole";
                 "1" = "org.kde.konsole";
-              };
-            };
-          };
-          pinyin = {
-            globalSection = {
-              ShuangpinProfile = "Ziranma";
-              ShowShuangpinMode = true;
-              PageSize = 7;
-              SpellEnabled = true;
-              SymbolsEnabled = true;
-              ChaiziEnabled = true;
-              ExtBEnabled = true;
-              StrokeCandidateEnabled = true;
-              CloudPinyinEnabled = true;
-              CloudPinyinIndex = 2;
-              CloudPinyinAnimation = true;
-              KeepCloudPinyinPlaceHolder = false;
-              PreeditMode = "Commit preview";
-              PreeditCursorPositionAtBeginning = true;
-              PinyinInPreedit = false;
-              Prediction = false;
-              PredictionSize = 49;
-              SwitchInputMethodBehavior = "Commit default selection";
-              SecondCandidate = "";
-              ThirdCandidate = "";
-              UseKeypadAsSelection = false;
-              BackSpaceToUnselect = true;
-              "Number of sentence" = 2;
-              LongWordLengthLimit = 4;
-              QuickPhraseKey = "semicolon";
-              VAsQuickphrase = true;
-              FirstRun = false;
-            };
-            sections = {
-              ForgetWord = {
-                "0" = "Control+7";
-              };
-              PrevPage = {
-                "0" = "minus";
-                "1" = "Up";
-                "2" = "KP_Up";
-              };
-              NextPage = {
-                "0" = "equal";
-                "1" = "Down";
-                "2" = "KP_Down";
-              };
-              PrevCandidate = {
-                "0" = "Shift+Tab";
-              };
-              NextCandidate = {
-                "0" = "Tab";
-              };
-              CurrentCandidate = {
-                "0" = "space";
-                "1" = "KP_Space";
-              };
-              CommitRawInput = {
-                "0" = "Return";
-                "1" = "KP_Enter";
-                "2" = "Control+Return";
-                "3" = "Control+KP_Enter";
-                "4" = "Shift+Return";
-                "5" = "Shift+KP_Enter";
-                "6" = "Control+Shift+Return";
-                "7" = "Control+Shift+KP_Enter";
-              };
-              ChooseCharFromPhrase = {
-                "0" = "bracketleft";
-                "1" = "bracketright";
-              };
-              FilterByStroke = {
-                "0" = "grave";
-              };
-              QuickPhraseTriggerRegex = {
-                "0" = ".(/|@)$";
-                "1" = "^(www|bbs|forum|mail|bbs)\\.";
-                "2" = "^(http|https|ftp|telnet|mailto):";
-              };
-              Fuzzy = {
-                VE_UE = true;
-                NG_GN = true;
-                Inner = true;
-                InnerShort = true;
-                PartialFinal = true;
-                PartialSp = false;
-                V_U = false;
-                AN_ANG = false;
-                EN_ENG = false;
-                IAN_IANG = false;
-                IN_ING = false;
-                U_OU = false;
-                UAN_UANG = false;
-                C_CH = false;
-                F_H = false;
-                L_N = false;
-                L_R = false;
-                S_SH = false;
-                Z_ZH = false;
-                Correction = "None";
               };
             };
           };
