@@ -41,6 +41,7 @@ in
     ratbag.enabled = lib.mkDefault true;
     fwupd.enabled = lib.mkDefault true;
     adb.enabled = lib.mkDefault true;
+    usb-automount.enabled = lib.mkDefault true;
     waydroid.enabled = lib.mkDefault true;
     spacenav.enabled = lib.mkDefault true;
     probe-rs.enabled = lib.mkDefault true;
