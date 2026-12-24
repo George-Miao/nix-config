@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   inputs,
@@ -18,6 +19,8 @@
     atd.enabled = true;
     btrfs.enabled = true;
     desktop-qos.enabled = true;
+    # Linux 7.5 includes the split Xe shrinker.
+    xe-reclaim.enabled = config.boot.kernelPackages.kernelOlder "7.5";
     steam.enabled = true;
     swaylock.enabled = true;
     scrutiny.enabled = true;

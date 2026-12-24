@@ -25,6 +25,7 @@ in
 
   system.build.desktop-cache = pkgs.linkFarm "desktop-cache-${config.networking.hostName}" (
     patched
+    // lib.optionalAttrs config.unit.xe-reclaim.enabled { xe = config.system.build.xe-reclaim; }
     # Missing secondary outputs would force the same package to compile again.
     // lib.optionalAttrs (patched ? fzf) { fzf-man = patched.fzf.man; }
     // lib.optionalAttrs (patched ? niri) { niri-doc = patched.niri.doc; }
