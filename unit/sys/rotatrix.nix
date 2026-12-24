@@ -48,6 +48,7 @@ let
 in
 {
   environment.systemPackages = [
+    pkgs.git-lfs
     pkgs.nssTools
     rotatrix
   ];

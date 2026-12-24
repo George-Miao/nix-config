@@ -39,6 +39,13 @@ Run these commands from the repository root. A build does not activate the syste
 nix fmt
 nix flake check
 git diff --check
+```
+
+For a direct Everest build, check out the Rotatrix AppImage first. `rb` and `nix run .#activate` do this automatically on hosts with Rotatrix enabled.
+
+```bash
+nix develop -c git lfs install --local --skip-repo
+nix develop -c git lfs pull --include=assets/Rotatrix-linux-x86_64.AppImage
 nix build --no-link .#nixosConfigurations.Everest.config.system.build.toplevel
 ```
 
