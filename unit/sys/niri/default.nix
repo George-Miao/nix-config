@@ -76,6 +76,15 @@ in
     useNautilus = !useNoctalia;
   };
 
+  # graphical-session.target can stay active across Niri restarts. Wait for
+  # Niri's readiness notification before Fcitx opens its Wayland connection.
+  systemd.user.services."app-org.fcitx.Fcitx5@autostart" = {
+    overrideStrategy = "asDropin";
+    enableDefaultPath = false;
+    after = [ "niri.service" ];
+    partOf = [ "niri.service" ];
+  };
+
   programs.steam.gamescopeSession = {
     args = [
       "-r"
@@ -88,6 +97,9 @@ in
   };
 
   home-manager.users.pop = {
+    # Niri already starts Fcitx through xdg-desktop-autostart.target.
+    i18n.inputMethod.fcitx5.systemd.enable = false;
+
     home.pointerCursor = {
       enable = true;
       gtk.enable = true;
