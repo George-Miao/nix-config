@@ -1,0 +1,211 @@
+#!/usr/bin/env bpftrace
+
+config = { print_maps_on_exit = false }
+
+// Non-RT Linux stores three mutex state flags in the low bits of owner.
+macro owner(addr) {
+  (struct task_struct *)(((struct mutex *)addr)->owner.counter & ~7)
+}
+
+macro elapsed_ns(start) {
+  (int64)nsecs(monotonic) - (int64)start
+}
+
+macro usecs(ns) {
+  (uint64)ns / 1000
+}
+
+macro reservation_mutex(obj) {
+  (uint64)obj->resv + offsetof(struct dma_resv, lock.base)
+}
+
+begin {
+  printf("Tracing DRM waits over 8 ms on Niri TID %d. Ctrl+C to stop.\n", $1);
+}
+
+// Only the compositor main thread is tracked, so there is one active wait.
+// A retry locks a previously contended object before the requested object.
+fentry:drm_exec:drm_exec_lock_obj /tid == $1/ {
+  @requested = reservation_mutex(args.obj);
+}
+
+fexit:drm_exec:drm_exec_lock_obj /tid == $1/ {
+  @requested = 0;
+}
+
+fentry:drm_exec:drm_exec_lock_contended /tid == $1 && args.exec->contended/ {
+  @retry = reservation_mutex(args.exec->contended);
+}
+
+fexit:drm_exec:drm_exec_lock_contended /tid == $1/ {
+  @retry = 0;
+}
+
+// A renderer can already be asleep when Niri arrives. Keep its switch-out
+// stack until it runs again, but only for DRM transactions and observed owners.
+fentry:drm_exec:drm_exec_init /tid != $1/ {
+  @drm[(uint64)curtask] = 1;
+}
+
+fexit:drm_exec:drm_exec_fini /tid != $1/ {
+  _ = delete(@drm, (uint64)curtask);
+}
+
+// Spinning and sleeping can emit several begins for the same acquisition.
+tracepoint:lock:contention_begin /tid == $1 && !@lock/ {
+  $addr = (uint64)args.lock_addr;
+  if ($addr != @requested && $addr != @retry) { return; }
+
+  @start = nsecs(monotonic);
+  $task = owner($addr);
+  @have_owner = $task != 0;
+  if (@have_owner) {
+    @initial = (str($task->group_leader->comm, 16), $task->tgid, str($task->comm, 16),
+                $task->pid, $task->on_cpu, $task->__state);
+  }
+  @releases = 0;
+  @reclaims = 0;
+  @compactions = 0;
+  @switches = 0;
+  @blocked = 0;
+  @runnable = 0;
+  @unknown = 0;
+  @samples = 0;
+  @lock = $addr;
+}
+
+// Use task pointers, not process IDs: a renderer and its sibling threads
+// can all be submitting work. Only the owner can run and release this lock.
+rawtracepoint:sched_switch {
+  $prev = (uint64)args.prev;
+  $next = (uint64)args.next;
+  $lock = @lock;
+  $holder = $lock ? (uint64)owner($lock) : (uint64)0;
+
+  if ($prev == $holder || @drm[$prev]) {
+    $now = (int64)nsecs(monotonic);
+    // A preempted or still runnable task doesn't need a wakeup.
+    $ready = args.preempt || args.prev_state == 0 ? $now : 0;
+    @out[$prev] = ($now, $ready, kstack(32));
+  }
+
+  if (!has_key(@out, $next)) {
+    // A non-DRM owner might have switched out before we started watching.
+    if ($next == $holder && !@switches && !@releases && @have_owner && args.next->pid == @initial.3) {
+      @unknown = elapsed_ns(@start);
+    }
+    return;
+  }
+  $span = @out[$next];
+  _ = delete(@out, $next);
+  if ($next != $holder) { return; }
+
+  // A mutex handoff can designate a sleeping successor. Don't charge it
+  // for time before Niri's wait or before the previous holder released.
+  $in = (int64)nsecs(monotonic);
+  $start = (int64)@start;
+  $since = @releases ? $start + @last.4 : $start;
+  $out = $span.0 < $since ? $since : $span.0;
+  $wake = $span.1 < $out ? $out : $span.1;
+  $blocked = $span.1 ? $wake - $out : 0;
+  $runnable = $span.1 ? $in - $wake : 0;
+  $unknown = $span.1 ? 0 : $in - $out;
+  @blocked += $blocked;
+  @runnable += $runnable;
+  @unknown += $unknown;
+  @switches++;
+
+  $key = (args.next->pid, str(args.next->comm, 16), $span.2);
+  if (!has_key(@off_cpu, $key)) {
+    @off_cpu[$key] = ((int64)1, $blocked, $runnable, $unknown, $out - $start, $in - $start);
+    return;
+  }
+  $old = @off_cpu[$key];
+  @off_cpu[$key] = ($old.0 + 1, $old.1 + $blocked, $old.2 + $runnable,
+                    $old.3 + $unknown, $old.4, $in - $start);
+}
+
+rawtracepoint:sched_wakeup {
+  $task = (uint64)args.p;
+  if (!has_key(@out, $task)) { return; }
+  $span = @out[$task];
+  if (!$span.1) {
+    @out[$task] = ($span.0, (int64)nsecs(monotonic), $span.2);
+  }
+}
+
+profile:hz:199 /@lock && tid != $1 && owner(@lock) == curtask/ {
+  @samples++;
+  @on_cpu[tid, comm, kstack(32)]++;
+}
+
+// Count only operations completed by the thread holding this exact mutex.
+tracepoint:vmscan:mm_vmscan_direct_reclaim_end /@lock && owner(@lock) == curtask/ {
+  @reclaims++;
+  @memory = (comm, pid, tid, kstack(32));
+}
+
+tracepoint:compaction:mm_compaction_end /@lock && owner(@lock) == curtask/ {
+  @compactions++;
+  @memory = (comm, pid, tid, kstack(32));
+}
+
+tracepoint:lock:contended_release /@lock == (uint64)args.lock_addr/ {
+  @last = (str(curtask->group_leader->comm, 16), pid, comm, tid, elapsed_ns(@start), kstack(32));
+  @releases++;
+}
+
+tracepoint:lock:contention_end /tid == $1 && @lock == (uint64)args.lock_addr/ {
+  $elapsed = elapsed_ns(@start);
+  @lock = 0;
+  @waits++;
+  if ($elapsed <= 8000000) {
+    // clear() runs asynchronously and can erase samples from the next wait.
+    if (@switches) { for ($kv : @off_cpu) { _ = delete(@off_cpu, $kv.0); } }
+    if (@samples) { for ($kv : @on_cpu) { _ = delete(@on_cpu, $kv.0); } }
+    return;
+  }
+
+  @slow++;
+  printf("\n%s wait=%llu us lock=%p ret=%d\n", strftime("%H:%M:%S.%f", nsecs),
+         usecs($elapsed), args.lock_addr, args.ret);
+  if (@have_owner) {
+    printf("  initial owner: %s pid=%d thread=%s tid=%d on_cpu=%d state=0x%x\n",
+           @initial.0, @initial.1, @initial.2, @initial.3, @initial.4, @initial.5);
+  } else {
+    printf("  initial owner: not observed\n");
+  }
+  if (@releases) {
+    printf("  last release of %d: %s pid=%d thread=%s tid=%d at +%llu us%s\n",
+           @releases, @last.0, @last.1, @last.2, @last.3, usecs(@last.4), @last.5);
+  } else {
+    printf("  no contended release observed\n");
+  }
+  printf("  holder scheduling: switches=%d blocked=%llu us runnable=%llu us unknown=%llu us\n",
+         @switches, usecs(@blocked), usecs(@runnable), usecs(@unknown));
+  for ($kv : @off_cpu) {
+    $key = $kv.0;
+    $times = $kv.1;
+    printf("  off-CPU: %s tid=%d switches=%d first out=+%llu us last in=+%llu us blocked=%llu us runnable=%llu us unknown=%llu us%s\n",
+           $key.1, $key.0, $times.0, usecs($times.4), usecs($times.5),
+           usecs($times.1), usecs($times.2), usecs($times.3), $key.2);
+    _ = delete(@off_cpu, $key);
+  }
+  printf("  holder on-CPU samples=%d at 199 Hz\n", @samples);
+  for ($kv : @on_cpu) {
+    $key = $kv.0;
+    printf("  on-CPU: %s tid=%d samples=%d%s\n", $key.1, $key.0, $kv.1, $key.2);
+    _ = delete(@on_cpu, $key);
+  }
+  printf("  holder direct reclaim=%d compaction=%d\n", @reclaims, @compactions);
+  if (@reclaims || @compactions) {
+    printf("  last memory event: %s pid=%d tid=%d%s\n", @memory.0, @memory.1, @memory.2, @memory.3);
+  }
+  printf("  waiter: %s pid=%d tid=%d%s\n", comm, pid, tid, kstack(32));
+}
+
+tracepoint:sched:sched_process_exit /tid == $1/ { exit(); }
+
+end {
+  printf("DRM waits: %d, over 8 ms: %d\n", @waits, @slow);
+}

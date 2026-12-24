@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! waiter=$(pgrep -u "$UID" -x niri) || [[ ! $waiter =~ ^[0-9]+$ ]]; then
+  echo 'Expected one Niri process for the current user.' >&2
+  exit 1
+fi
+
+cd -- "$(dirname -- "$(realpath -- "$0")")/.."
+tracer=$(nix build --no-link --no-update-lock-file --print-out-paths '.#nixosConfigurations.Akan.pkgs.bpftrace^out')
+exec sudo "$tracer/bin/bpftrace" -B line scripts/niri-locks.bt "$waiter"
