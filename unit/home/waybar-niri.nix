@@ -1,12 +1,19 @@
 {
   config,
   lib,
+  osConfig,
   pkgs,
   util,
   ...
 }:
 let
   inherit (config.unit.waybar-niri) battery bluetooth brightness;
+  autoBrightness = osConfig.unit.illuminanced.enabled;
+  adjustBrightness =
+    if autoBrightness then
+      lib.getExe osConfig.system.build.adjustBrightness
+    else
+      "${lib.getExe pkgs.brightnessctl} --class=backlight set";
 in
 {
   imports = [ { options.unit.waybar-niri = util.panel-options lib; } ];
@@ -233,8 +240,9 @@ in
             "󰃟"
             "󰃠"
           ];
-          on-scroll-up = "${lib.getExe pkgs.brightnessctl} --class=backlight set +5%";
-          on-scroll-down = "${lib.getExe pkgs.brightnessctl} --class=backlight set 5%-";
+          on-click = lib.mkIf autoBrightness "${pkgs.systemd}/bin/systemctl --user start illuminanced.service";
+          on-scroll-up = "${adjustBrightness} +5%";
+          on-scroll-down = "${adjustBrightness} 5%-";
         };
         disk = {
           interval = 30;

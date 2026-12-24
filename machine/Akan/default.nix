@@ -24,6 +24,10 @@
     steam.enabled = true;
     swaylock.enabled = true;
     scrutiny.enabled = true;
+    illuminanced = {
+      enabled = true;
+      backlight = "intel_backlight";
+    };
 
     niri = {
       enabled = true;
@@ -55,10 +59,10 @@
           (n "spawn" (lib.getExe pkgs.playerctl) "next")
         ])
         (n "XF86MonBrightnessDown" { allow-when-locked = true; } [
-          (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "5%-")
+          (n "spawn" (lib.getExe config.system.build.adjustBrightness) "5%-")
         ])
         (n "XF86MonBrightnessUp" { allow-when-locked = true; } [
-          (n "spawn" (lib.getExe pkgs.brightnessctl) "--class=backlight" "set" "+5%")
+          (n "spawn" (lib.getExe config.system.build.adjustBrightness) "+5%")
         ])
         (n "XF86RFKill"
           {
@@ -83,7 +87,6 @@
 
   home-manager.users.pop = {
     unit.network-manager-applet.enabled = true;
-    unit.wluma.enabled = true;
     home.packages = [ pkgs.osu-lazer-bin ];
 
     services.swayidle = {
@@ -91,26 +94,6 @@
       events.before-sleep = "${lib.getExe pkgs.swaylock-effects} --daemonize --screenshots --effect-blur 10x10";
     };
 
-    services.wluma.settings = {
-      als.iio.path = "/sys/bus/iio/devices";
-      # Keep automatic brightness limited to the panel, as before wluma 5.
-      idle.enabled = false;
-      keyboard = [
-        {
-          name = "chromeos::kbd_backlight";
-          path = "/sys/class/leds/chromeos::kbd_backlight";
-          enabled = false;
-        }
-      ];
-      output.backlight = [
-        {
-          name = "eDP-1";
-          capturer = "none";
-          gamma = false;
-          path = "/sys/class/backlight/intel_backlight";
-        }
-      ];
-    };
     programs.alacritty.settings.font.size = lib.mkForce 11;
     programs.ghostty.settings.font-size = lib.mkForce 11;
   };
