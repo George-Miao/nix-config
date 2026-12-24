@@ -15,6 +15,7 @@ let
     extraKeybinds
     gestureSwipeFingers
     gaps
+    hdrFork
     macbookTouchpad
     radius
     swapCaps
@@ -23,10 +24,36 @@ let
   kdl = inputs.nix-kdl.kdl;
   cursorName = "BreezeX-Light";
   cursorSize = 24;
+  niriHdrRev = "2516a83b3eef5f3a766af5113244357a11e255a6";
+  smithayHdr = pkgs.fetchFromGitHub {
+    owner = "dividebysandwich";
+    repo = "smithay";
+    rev = "57c805c8e6d0b34601b07d89053b376905008d8a";
+    hash = "sha256-sYvo5fPPrf6y2vFI8TbgTfTfNxeVEmzTB+BrqGS7l8o=";
+  };
+  niri = pkgs.niri.overrideAttrs (
+    old:
+    {
+      patches = (old.patches or [ ]) ++ [ ./three-finger-drag.patch ];
+    }
+    // lib.optionalAttrs hdrFork {
+      src = pkgs.fetchFromGitHub {
+        owner = "dividebysandwich";
+        repo = "niri";
+        rev = niriHdrRev;
+        hash = "sha256-Y8X2bTuboCAQ9E67ri9kTMkzBYU+1o3iCHCOVWctxLo=";
+      };
+      # The fork's Cargo manifest refers to Smithay at ../smithay.
+      postUnpack = (old.postUnpack or "") + ''
+        cp -R ${smithayHdr} smithay
+      '';
+      cargoHash = "sha256-/XGi9SRWfCBQLY+O7004gGeKYgeoShz95axXOd2EZjU=";
+      env = old.env // {
+        NIRI_BUILD_COMMIT = builtins.substring 0 7 niriHdrRev;
+      };
+    }
+  );
   # Keep touchpad tuning out of the Rust build and its test suite.
-  niri = pkgs.niri.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./three-finger-drag.patch ];
-  });
   libinput = pkgs.libinput.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./macbook-touchpad.patch ];
   });

@@ -1,14 +1,13 @@
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -74,6 +74,6 @@
+@@ -74,5 +74,5 @@
  git-version = "0.3.9"
  glam = "0.32.1"
 -input = { version = "0.10.0", features = ["libinput_1_21"] }
 +input = { version = "0.10.0", features = ["libinput_1_28"] }
  keyframe = { version = "1.1.1", default-features = false }
  libc = "0.2.185"
- libdisplay-info = "0.3.0"
 diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
 --- a/niri-config/src/input.rs
 +++ b/niri-config/src/input.rs
@@ -45,7 +44,7 @@ diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
      #[knuffel(child)]
      pub natural_scroll: bool,
      #[knuffel(child, unwrap(argument, str))]
-@@ -293,0 +300,17 @@
+@@ -294,3 +300,20 @@
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub enum ThreeFingerDrag {
 +    Disabled,
@@ -63,7 +62,10 @@ diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
 +    }
 +}
 +
-@@ -452,0 +476,14 @@
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum ClickMethod {
+     Clickfinger,
+@@ -453,2 +476,17 @@
 +impl FromStr for ThreeFingerDrag {
 +    type Err = miette::Error;
 +
@@ -78,6 +80,9 @@ diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
 +        }
 +    }
 +}
++
+ impl FromStr for ClickMethod {
+     type Err = miette::Error;
 diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
 --- a/niri-config/src/lib.rs
 +++ b/niri-config/src/lib.rs
@@ -89,7 +94,9 @@ diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
                      click-method "clickfinger"
                      accel-speed 0.2
                      accel-profile "flat"
-@@ -735,0 +737 @@
+@@ -735 +736,2 @@
+-                workspace-auto-back-and-forth
++                workspace-auto-back-and-forth
 +                gesture-swipe-fingers 4
 @@ -994,6 +996,9 @@ mod tests {
                          true,
@@ -114,7 +121,7 @@ diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
 diff --git a/src/input/mod.rs b/src/input/mod.rs
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -3747 +3747,8 @@ impl State {
+@@ -3747,2 +3747,9 @@ impl State {
 -        if event.fingers() == 3 {
 +        let gesture_swipe_fingers = self
 +            .niri
@@ -124,7 +131,8 @@ diff --git a/src/input/mod.rs b/src/input/mod.rs
 +            .gesture_swipe_fingers
 +            .unwrap_or(3);
 +        if event.fingers() == gesture_swipe_fingers {
-@@ -4705,0 +4713,7 @@ pub fn apply_libinput_settings(config: &niri_config::Input, device: &mut input::
+             self.niri.gesture_swipe_3f_cumulative = Some((0., 0.));
+@@ -4706,3 +4713,10 @@ pub fn apply_libinput_settings(config: &niri_config::Input, device: &mut input::
 +        if let Some(three_finger_drag) = c.three_finger_drag {
 +            let _ = device.config_3fg_drag_set_enabled(three_finger_drag.into());
 +        } else {
@@ -132,3 +140,6 @@ diff --git a/src/input/mod.rs b/src/input/mod.rs
 +            let _ = device.config_3fg_drag_set_enabled(default);
 +        }
 +
+         if let Some(accel_profile) = c.accel_profile {
+             let _ = device.config_accel_set_profile(accel_profile.into());
+         } else if let Some(default) = device.config_accel_default_profile() {

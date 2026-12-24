@@ -2,6 +2,7 @@
 {
   options.unit.niri = util.panel-options lib // {
     useNoctalia = lib.mkEnableOption "Noctalia instead of Waybar and greetd";
+    hdrFork = lib.mkEnableOption "the experimental Niri HDR fork";
     macbookTouchpad = lib.mkEnableOption "MacBook-style touchpad input";
     swapCaps = lib.mkEnableOption "swapping Caps Lock and Control";
     threeFingerDrag = lib.mkEnableOption "three-finger dragging";

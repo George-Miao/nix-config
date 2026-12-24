@@ -31,13 +31,14 @@
 
     niri = {
       enabled = true;
+      hdrFork = lib.mkDefault true;
       battery = true;
       bluetooth = true;
       brightness = true;
       display = with inputs.nix-kdl.kdl.dsl; [
-        (n "output" "China Star Optoelectronics Technology Co., Ltd MND508ZB1-1 Unknown" [
-          (n "scale" 1.7)
-        ])
+        (n "output" "China Star Optoelectronics Technology Co., Ltd MND508ZB1-1 Unknown" (
+          [ (n "scale" 1.7) ] ++ lib.optional config.unit.niri.hdrFork (n "hdr" { mode = "on"; } [ ])
+        ))
       ];
       extraKeybinds = with inputs.nix-kdl.kdl.dsl; [
         (n "Mod+L"
@@ -84,6 +85,8 @@
       threeFingerDrag = true;
     };
   };
+
+  specialisation.niri-sdr.configuration.unit.niri.hdrFork = false;
 
   home-manager.users.pop = {
     unit.network-manager-applet.enabled = true;
