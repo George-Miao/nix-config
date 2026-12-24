@@ -6,6 +6,7 @@
     jlcone.enabled = lib.mkDefault true;
     mailspring.enabled = lib.mkDefault true;
     kooha.enabled = lib.mkDefault true;
+    rapidraw.enabled = lib.mkDefault true;
     spotifast.enabled = lib.mkDefault true;
     tern.enabled = lib.mkDefault true;
     zen-browser.enabled = lib.mkDefault true;
